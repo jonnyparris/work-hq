@@ -146,13 +146,15 @@
   "carry on" nudge if a tool ran, reruns fresh if none did, and gives up if tools ran with no session
   to resume. A finished report (`whq report` with status done/failed, or one as the run's last message)
   before the blip or during the wait wins: the job ends done, as in cmux. A progress report doesn't
-  count (`job.reportedFinal`). A second blip fails it with "(again after one retry)". Not counted in `job.nudges`; the job log says
-  "retrying once". 11-13: a headless job 12 tool calls in died on its first ENOTFOUND while its cmux
+  count (`job.reportedFinal`). A second blip fails it with "(again after one retry)". The rerun is counted in
+  `job.nudges.transient` as it starts (a cancel or report during the wait isn't), so `usage` counts it with the cmux
+  nudges; the job log says "retrying once". 11-13: a headless job 12 tool calls in died on its first ENOTFOUND while its cmux
   sibling was retried.
   Tool-less triage gets one retry too: a blip whose attempt ran under 60 s, machine sleep excluded and
   rate-limit backoff included (`TRIAGE_BLIP_MAX_FIRST_MS`), reruns once after 10 s (`TRIAGE_BLIP_RETRY_MS`); a second failure
   puts the words on a Retry / Drop card. No card on the first blip, just a journal and job-log line;
-  not counted in `job.nudges`.
+  the rerun is counted in `job.nudges.transient` as it starts, like the action one. 12-08: the digest counted only cmux
+  nudges and missed the dark-wake triage and headless blips behind that week's failed runs.
 - **At most 8 action agents work at once.** The launch gate spaces starts but doesn't cap them: on
   10-21 a burst had 20-25 pi sessions working together, load hit 255 on 12 cores and test suites
   everywhere timed out. `RunCap` (`src/server/launch-gate.ts`) holds launches past

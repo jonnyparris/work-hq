@@ -109,6 +109,7 @@ test("a final report that lands during the blip wait: done at once, no second ru
   expect(calls).toHaveLength(1);
   expect(job.status).toBe("done");
   expect(Date.now() - t0).toBeLessThan(600); // didn't sit out the 1 s wait
+  expect(job.nudges).toBeUndefined(); // no rerun ran, so none is counted
 });
 
 test("cancelled during the blip wait: no second run", async () => {
@@ -118,6 +119,7 @@ test("cancelled during the blip wait: no second run", async () => {
   expect(calls).toHaveLength(1);
   expect(job.status).toBe("failed");
   expect(job.error).toBe("cancelled");
+  expect(job.nudges).toBeUndefined();
 });
 
 test("a progress report, then a blip: the work isn't done, so it still gets its retry", async () => {
@@ -170,6 +172,13 @@ test("no blip: a progress `whq report`, then the final report as the last messag
 test("stray JSON in the last message isn't a report: the blip is retried", async () => {
   const { calls } = await run([blip({ text: '{"port":1234}' }), ok]);
   expect(calls).toHaveLength(2);
+});
+
+// The usage digest counts network-error retries from job.nudges.transient; the headless path never wrote it.
+test("each blip retry is counted on the job (nudges.transient), done or failed; no blip, no count", async () => {
+  expect((await run([blip(), ok])).job.nudges).toEqual({ transient: 1 });
+  expect((await run([blip(), blip()])).job.nudges).toEqual({ transient: 1 });
+  expect((await run([ok])).job.nudges).toBeUndefined();
 });
 
 test("a non-network error isn't retried", async () => {

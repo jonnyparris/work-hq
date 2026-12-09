@@ -580,6 +580,14 @@ export class Agents implements Dispatcher {
     return out;
   }
 
+  /** Count a network-blip rerun on the job (job.nudges.transient), which the usage digest sums. Called as the rerun
+   *  starts, so a cancel or report during the wait isn't counted. Headless triage and action runs; cmux also stamps
+   *  transientSeq, so it writes nudges itself. */
+  private countTransientRetry(id: string) {
+    const n = this.hub.store.job(id)?.nudges;
+    this.patch(id, { nudges: { ...n, transient: (n?.transient ?? 0) + 1 } });
+  }
+
   private line(id: string, text: string) {
     const cur = this.hub.store.job(id);
     if (cur) this.hub.putJob({ ...cur, tail: [...cur.tail, text].slice(-12) });
@@ -1311,7 +1319,10 @@ export class Agents implements Dispatcher {
       this.line(job.id, `⏳ ${r.error} — retrying once in ${Math.round(this.triageBlipRetryMs / 1000)} s`);
       this.hub.journal(`Triage hit a network blip (${r.error}), retrying once`, { who: "hq" });
       await sleep(this.triageBlipRetryMs);
-      if (!this.cancelled(job.id)) r = await run();
+      if (!this.cancelled(job.id)) {
+        this.countTransientRetry(job.id);
+        r = await run();
+      }
     }
     const result = r.ok ? extractJson<TriageResult>(r.text) : undefined;
     if (!r.ok || !result) {
@@ -1723,6 +1734,7 @@ export class Agents implements Dispatcher {
     let resume: string | undefined;
     let nudge = RESUME_NUDGE;
     let blipped = false;
+    let blipRerun = false; // the next run is the blip's rerun: count it as it starts
     const finished = () => Boolean(this.hub.store.job(jobId)?.reportedFinal);
     for (let attempt = 0; ; ) {
       // Finished while it waited out a blip (or the launch gate after it): that's the job done, don't run it again.
@@ -1735,6 +1747,10 @@ export class Agents implements Dispatcher {
       }
       if (this.cancelled(jobId)) return { ok: false, text: "", error: "cancelled" };
       if (blipped && finished()) return { ok: true, text: "" };
+      if (blipRerun) {
+        blipRerun = false;
+        this.countTransientRetry(jobId);
+      }
       const r = await this.runHeadlessOnce(jobId, prompt, o, resume, nudge);
       this.noteGateway(r);
       if (r.ok || this.cancelled(jobId)) return r;
@@ -1751,6 +1767,7 @@ export class Agents implements Dispatcher {
         if (blipped) return { ...r, error: `${r.error} (again after one retry)` };
         if (o.tools && r.toolsRan && !r.session) return r;
         blipped = true;
+        blipRerun = true;
         // Tools ran: resume, so finished tool calls aren't repeated. None ran: a fresh run is the same run.
         resume = o.tools && r.toolsRan ? r.session ?? resume : undefined;
         nudge = TRANSIENT_NUDGE;

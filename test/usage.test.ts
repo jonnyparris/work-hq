@@ -223,10 +223,12 @@ test("usage digest: network-error retries reconcile to the jobs they ran on", as
   hub.store.putJob({ ...job, id: "n2", status: "failed", error: "Connection error. (again after one retry)" });
   hub.store.putJob({ ...job, id: "n3", status: "running" });
   hub.store.putJob({ ...job, id: "n4", nudges: undefined });
+  hub.store.putJob({ ...job, id: "n5", kind: "triage", name: "chat", surface: "headless", status: "failed", error: "Connection error." });
   hub.store.db.close();
   const out = await digest(path);
   rmSync(path, { force: true });
-  expect(out).toContain("network-error retries: 3 on 3 job(s) \u00b7 then done 1 \u00b7 failed 1 \u00b7 still open 1");
+  expect(out).toContain("network-error retries: 4 on 4 job(s) \u00b7 then done 1 \u00b7 failed 2 \u00b7 still open 1");
+  expect(out).not.toContain("network-error retries: 3 on 3 job(s) \u00b7 then done 1 \u00b7 failed 1 \u00b7 still open 1");
   expect(out).not.toContain("rate-limit retries");
 });
 

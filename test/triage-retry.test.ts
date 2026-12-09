@@ -95,6 +95,25 @@ test("blips twice (timeout): no third run, words come back on the card", async (
   expect(hub.store.questions("open")[0]?.key).toBe(`triage-failed:${r.jobId}`);
 });
 
+// The usage digest counts network-error retries from job.nudges.transient. Only cmux jobs wrote it, so triage
+// blips (the dark-wake failures) went uncounted.
+test("an ENOTFOUND blip, then a failure: the retry is counted on the job (nudges.transient 1)", async () => {
+  const dns = { ok: false, text: "", error: "Connection error.: getaddrinfo ENOTFOUND gateway.opencode.cloudflare.dev" };
+  const { hub, agents, calls } = setup([dns, crash]);
+  const r = await agents.triage("book the room");
+  expect(calls.run).toBe(2);
+  const job = hub.store.job(r.jobId)!;
+  expect(job.status).toBe("failed");
+  expect(job.nudges).toEqual({ transient: 1 });
+});
+
+test("a blip, then an answer: the retry is still counted; a crash rerun isn't a network retry", async () => {
+  const a = setup([blip, ok(GOOD)]);
+  expect(a.hub.store.job((await a.agents.triage("book the room")).jobId)!.nudges).toEqual({ transient: 1 });
+  const b = setup([crash, ok(GOOD)]);
+  expect(b.hub.store.job((await b.agents.triage("book the room")).jobId)!.nudges).toBeUndefined();
+});
+
 test("blip that took too long to surface isn't rerun: straight to the card", async () => {
   const { hub, agents, calls } = setup([blip, ok(GOOD)]);
   agents.triageBlipMaxFirstMs = 20;
@@ -128,6 +147,7 @@ test("Stop during the blip wait: no rerun, no card, reply says cancelled", async
   expect(calls.run).toBe(1);
   expect(r.reply).toBe("Triage cancelled.");
   expect(hub.store.job(r.jobId)!.error).toBe("cancelled");
+  expect(hub.store.job(r.jobId)!.nudges).toBeUndefined(); // no rerun ran, so none is counted
   expect(hub.store.questions("open")).toHaveLength(0);
 });
 

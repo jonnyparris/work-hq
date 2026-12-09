@@ -330,7 +330,8 @@ export interface Job {
   /** Action jobs: later dispatches of the same action on the item that joined this job instead of starting another
    *  (SAME_ACTION_WINDOW_MS). Added to the prompt if it hadn't launched yet, else typed into its session. */
   folded?: string[];
-  /** cmux jobs: in-place "carry on" nudges sent after a turn failed, by cause (the usage digest counts them). */
+  /** Retries after a run or turn failed, by cause (the usage digest counts them): cmux "carry on" nudges (rate limit,
+   *  network), and network-blip reruns of headless triage and action jobs (transient only). */
   nudges?: {
     rateLimit?: number;
     transient?: number;

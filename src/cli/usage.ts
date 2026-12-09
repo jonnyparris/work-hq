@@ -238,7 +238,7 @@ for (const j of jobs.filter((j) => j.status === "failed")) {
   const e = (j.error ?? "?").replace(/\s+/g, " ").slice(0, 90);
   errors.set(e, (errors.get(e) ?? 0) + 1);
 }
-// In-place "carry on" nudges after a turn failed (rate limit, network blip), and how those jobs ended.
+// Retries after a failed turn or run (cmux "carry on" nudges, headless triage/action blip reruns), and how those jobs ended.
 for (const [key, label] of [["transient", "network-error retries"], ["rateLimit", "rate-limit retries"]] as const) {
   const nudged = jobs.filter((j) => (j.nudges?.[key] ?? 0) > 0);
   if (!nudged.length) continue;
