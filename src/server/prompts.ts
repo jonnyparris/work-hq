@@ -373,7 +373,8 @@ ${template("sweeps/calendar", { day, through })}
 Out-of-office and time-off blocks (eventType "outOfOffice", or an all-day event that marks ${owner.name} off: OOO,
 PTO, vacation, leave, holiday, sick) are not events: list each in "away" as { "title", "start", "end" } (ISO with
 offset; an all-day one as YYYY-MM-DD, end exclusive), on every day in the range, including ones that began
-before ${day}. Skip other all-day markers (working location, birthdays). For each event output:
+before ${day}. Office closed / office closure, public, bank or national holiday (feriado) blocks ("Portugal Office Closed
+(...)" 08:00–20:00), all-day or timed: list them as events, with "response"; Work HQ moves them to away itself. Skip other all-day markers (working location, birthdays). For each event output:
 { "id", "title", "start": ISO with offset, "end": ISO with offset, "attendees": [first names or emails, max 8],
   "oneOnOne": true if exactly 2 humans, "url": meeting link or htmlLink, "response": "accepted|declined|tentative|needsAction" }
 

@@ -359,7 +359,7 @@ export interface CalendarEvent {
   response?: "accepted" | "declined" | "tentative" | "needsAction";
 }
 
-/** An out-of-office / time-off block from the calendar sweep. Kept apart from events: it isn't a meeting. */
+/** An out-of-office / time-off / holiday block from the calendar sweep. Kept apart from events: it isn't a meeting. */
 export interface AwayBlock {
   title: string;
   /** ISO with offset, or YYYY-MM-DD for an all-day block (local midnight). */

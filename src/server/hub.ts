@@ -1592,13 +1592,17 @@ export class Hub {
     this.store.setKv("calendarAway", JSON.stringify(list));
   }
 
+  /** Out-of-office blocks plus the calendar's holiday blocks (isHolidayBlock). */
   away(): AwayBlock[] {
-    try {
-      const v = JSON.parse(this.store.kv("calendarAway") ?? "[]");
-      return Array.isArray(v) ? v : [];
-    } catch {
-      return [];
-    }
+    const read = (k: string): AwayBlock[] => {
+      try {
+        const v = JSON.parse(this.store.kv(k) ?? "[]");
+        return Array.isArray(v) ? v : [];
+      } catch {
+        return [];
+      }
+    };
+    return [...read("calendarAway"), ...read(HOLIDAYS_KEY)];
   }
 
   /** Days off from the away blocks: `d` is off when out-of-office time covers its working day (OFF_DAY_FROM to
@@ -1806,7 +1810,11 @@ export class Hub {
     }
     this.draftCards(drafts, askedCards);
     for (const line of r.journal ?? []) this.journal(line, { who: "agent" });
-    if (r.events) this.setEvents(r.events, r.eventsThrough);
+    // The calendar sweep's holiday blocks (office closed, public holiday) are away time, not meetings. Kept apart from
+    // `away` and replaced with the events: a holiday deleted from the calendar leaves with the next sweep.
+    const holidays = fallbackSource === "calendar" && Array.isArray(r.events) ? new Set(r.events.filter((e) => e && isHolidayBlock(e))) : undefined;
+    if (r.events) this.setEvents(holidays?.size ? r.events.filter((e) => !holidays.has(e)) : r.events, r.eventsThrough);
+    if (holidays) this.store.setKv(HOLIDAYS_KEY, JSON.stringify([...holidays].slice(0, 200).map((e) => ({ title: String(e.title).slice(0, 200), start: e.start, end: e.end }))));
     if (fallbackSource === "calendar" && Array.isArray(r.away)) this.setAway(r.away);
     if (job) {
       const foldLine = folded.length ? `Could also: ${folded.join("; ")}` : "";
@@ -2122,6 +2130,30 @@ const normTitle = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").tri
 /** The working day a day off must cover (Hub.offDays), local [hours, minutes]. */
 export const OFF_DAY_FROM = [9, 30] as const;
 export const OFF_DAY_TO = [17, 0] as const;
+
+/** Holiday blocks from the calendar sweep's events (Hub.away). */
+export const HOLIDAYS_KEY = "calendarHolidays";
+/** Titles that mark a day off, not a meeting. calendarSweepPrompt names the same ones. */
+const CLOSED_TITLE = /\b(offices? closed|office closures?)\b/i;
+const HOLIDAY_TITLE = /\b((public|bank|national) holidays?|feriados?)\b/i;
+/** A holiday title that names a meeting about the holiday. An explicit closure title wins over it. */
+const NOT_HOLIDAY = /\b(party|parties|planning|plan|lunch|dinner|drinks|celebrat\w*|social)\b/i;
+
+/** A calendar event that is a day off, not a meeting: an office closure or public/bank holiday ("Portugal Office
+ *  Closed (...)" 08:00–20:00) that covers its start day's working day (OFF_DAY_FROM to OFF_DAY_TO). A shorter one
+ *  (an afternoon closure), a declined one, or a "holiday party" stays a meeting. The sweep prompt lists these as
+ *  events so this filter, not the model, decides. it_mx7isf80ep4jo: the sweep
+ *  reported these as events. */
+export function isHolidayBlock(e: Pick<CalendarEvent, "title" | "start" | "end" | "response">) {
+  const title = String(e.title ?? "");
+  if (!(CLOSED_TITLE.test(title) || (HOLIDAY_TITLE.test(title) && !NOT_HOLIDAY.test(title))) || e.response === "declined") return false;
+  if (typeof e.start !== "string" || typeof e.end !== "string") return false;
+  const s = awayMs(e.start);
+  const end = awayMs(e.end);
+  if (Number.isNaN(s) || Number.isNaN(end)) return false;
+  const day = new Date(s);
+  return s <= new Date(day).setHours(OFF_DAY_FROM[0], OFF_DAY_FROM[1], 0, 0) && end >= new Date(day).setHours(OFF_DAY_TO[0], OFF_DAY_TO[1], 0, 0);
+}
 
 /** An away block's time: YYYY-MM-DD is local midnight (Date.parse would read it as UTC); anything else is ISO. NaN if neither. */
 export function awayMs(s: string) {

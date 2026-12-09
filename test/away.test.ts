@@ -3,7 +3,7 @@
 // dateTime block (00:00 → 00:00 days later), and a recurring "creche pickup" OOO is 45 min in the afternoon.
 import { beforeEach, describe, expect, test } from "bun:test";
 import { Store } from "../src/server/db.ts";
-import { awayMs, Hub } from "../src/server/hub.ts";
+import { awayMs, Hub, isHolidayBlock } from "../src/server/hub.ts";
 import { config } from "../src/server/config.ts";
 import { cardDue, DUE_HOLD_KEY, OOO_EXPIRY, Prompter } from "../src/server/prompter.ts";
 import { calendarSweepPrompt } from "../src/server/prompts.ts";
@@ -459,5 +459,93 @@ describe("scheduled items on out-of-office days", () => {
     hub.updateItem(it.id, { scheduledFor: at(9, 30, 29).toISOString() });
     p.tick(at(10, 5));
     expect(hub.store.kv(DUE_HOLD_KEY)).toBe("{}");
+  });
+});
+
+// it_mx7isf80ep4jo: 12-01 and 12-08 (Portuguese holidays) still got plan, prep and wrap cards. The calendar has a
+// timed "Portugal Office Closed (...)" event 08:00–20:00, not an OOO, so the sweep reported it as a meeting.
+describe("office-closed and public-holiday blocks", () => {
+  const dayEnd = config.sweeps.workHours[1];
+  const kinds = () => hub.store.questions("open").map((q) => q.kind);
+  const closed = { id: "pt", title: "Portugal Office Closed (Restoration of Independence)", start: at(8).toISOString(), end: at(20).toISOString(), attendees: [], oneOnOne: false, response: "needsAction" };
+  const oneOnOne = { id: "k", title: "1-1 Kevin", start: at(15).toISOString(), end: at(15, 30).toISOString(), attendees: ["Kevin"], oneOnOne: true };
+  const ingest = (events: unknown[], away?: unknown) => hub.ingestReport({ summary: "x", events, ...(away ? { away } : {}) } as any, "calendar");
+
+  test("a timed Office Closed block over the working day is away: no plan, prep or wrap card", () => {
+    ingest([closed, oneOnOne], []);
+    expect(hub.awayAt(at(10))?.title).toBe(closed.title);
+    expect(hub.offDays()(at(12))).toBe(true);
+    p.tick(at(10));
+    p.tick(at(11, 30));
+    p.tick(new Date(new Date(2026, 8, 23).getTime() + (dayEnd - 1) * 3_600_000));
+    expect(kinds().filter((k) => k === "plan" || k === "prep" || k === "wrap")).toEqual([]);
+  });
+
+  test("it leaves the events list; real meetings stay", () => {
+    ingest([closed, oneOnOne], []);
+    const ids = hub.store.events().map((e) => e.id);
+    expect(ids).not.toContain("pt");
+    expect(ids).toContain("k");
+  });
+
+  test("all-day bank holidays count, kept apart from the OOO list; a sweep without `away` keeps that list", () => {
+    const pickup = { title: "Out of office - creche pickup", start: at(16, 30, 24).toISOString(), end: at(17, 15, 24).toISOString() };
+    ingest([], [pickup]);
+    const bank = { id: "h", title: "Bank Holidays", start: "2026-09-23", end: "2026-09-24", attendees: [], oneOnOne: false };
+    ingest([bank]);
+    expect(hub.away().map((b) => b.title)).toEqual([pickup.title, "Bank Holidays"]);
+    expect(hub.awayAt(at(10))?.title).toBe("Bank Holidays");
+    // The same sweep again doesn't add it twice; junk-only `away` keeps the OOO list and still takes the holiday.
+    ingest([bank], [{ title: "junk", start: 5 }]);
+    expect(hub.away().map((b) => b.title)).toEqual([pickup.title, "Bank Holidays"]);
+    // A sweep with `away` replaces the OOO list only.
+    ingest([bank], [{ title: "PTO", start: "2026-09-25", end: "2026-09-26" }]);
+    expect(hub.away().map((b) => b.title)).toEqual(["PTO", "Bank Holidays"]);
+  });
+
+  test("a holiday deleted from the calendar leaves with the next sweep", () => {
+    ingest([closed], []);
+    expect(hub.awayAt(at(10))).toBeTruthy();
+    ingest([oneOnOne]);
+    expect(hub.awayAt(at(10))).toBeUndefined();
+  });
+
+  test("only the calendar sweep moves holidays out of events", () => {
+    hub.ingestReport({ summary: "x", events: [closed] } as any, "agent");
+    expect(hub.away()).toEqual([]);
+    expect(hub.store.events().map((e) => e.id)).toEqual(["pt"]);
+  });
+
+  test("other titles: public and national holidays, office closures, feriados", () => {
+    const day = (title: string) => isHolidayBlock({ title, start: "2026-09-23", end: "2026-09-24" });
+    for (const t of ["Public Holiday", "National holiday (Portugal)", "Office closure", "Offices closed", "Feriado"]) expect(day(t)).toBe(true);
+    for (const t of ["Company Holiday Party", "Public Holiday planning", "Bank holiday drinks", "Holiday", "Out of office"]) expect(day(t)).toBe(false);
+    // An explicit closure wins over the meeting words.
+    for (const t of ["Office closed - summer party", "Office closed for planning day"]) expect(day(t)).toBe(true);
+  });
+
+  test("a declined closure stays an event", () => {
+    ingest([{ ...closed, response: "declined" }], []);
+    expect(hub.away()).toEqual([]);
+    expect(hub.store.events().map((e) => e.id)).toEqual(["pt"]);
+  });
+
+  test("short or unrelated blocks stay meetings: a holiday party, a half-day closure, holiday planning", () => {
+    ingest([
+      { id: "a", title: "Holiday party", start: at(17).toISOString(), end: at(20).toISOString(), attendees: [], oneOnOne: false },
+      { id: "b", title: "Office closed (afternoon)", start: at(13).toISOString(), end: at(20).toISOString(), attendees: [], oneOnOne: false },
+      { id: "c", title: "Public holiday planning", start: at(0).toISOString(), end: at(0, 0, 24).toISOString(), attendees: ["Sam", "Kim"], oneOnOne: false },
+      { id: "d", title: "Company Holiday Party", start: "2026-09-23", end: "2026-09-24", attendees: [], oneOnOne: false },
+    ], []);
+    expect(hub.away()).toEqual([]);
+    expect(hub.store.events()).toHaveLength(4);
+    p.tick(at(10));
+    expect(kinds()).toContain("plan");
+  });
+
+  test("the sweep prompt lists office closures and public holidays as events, for the server to move", () => {
+    const prompt = calendarSweepPrompt("job_x", "2026-09-23").replace(/\s+/g, " ");
+    expect(prompt).toContain("Office closed / office closure, public, bank or national holiday (feriado) blocks");
+    expect(prompt).toContain('all-day or timed: list them as events, with "response"; Work HQ moves them to away itself.');
   });
 });
