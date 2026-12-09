@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CalendarEvent, Coaching, CoachOutcome, Effect, Item, ItemStatus, Job, JournalEntry, LoadNow, Question, SyncState } from "../shared/types.ts";
 import { explainKey } from "../shared/detail.ts";
-import { AGENT_NOW_LABEL, agentNowAction, explainAgentNow, explainOption, showAgentNow } from "../shared/explain-option.ts";
+import { AGENT_NOW_LABEL, agentNowAction, asksWords, explainAgentNow, explainOption, showAgentNow } from "../shared/explain-option.ts";
 import { committedView } from "../shared/committed.ts";
 import { BOSS_MIN, waitingOnYou } from "../shared/boss.ts";
 import { REVIEW_HOLD_MIN, reviewable } from "../shared/meetings.ts";
@@ -289,11 +289,11 @@ export function Focus({ q, total, fresh = 0, nav = 0, onHold, items, jobs = [], 
   whenOpen.current = Boolean(whenFor);
   useEffect(() => () => { if (whenOpen.current) stopDictation(); }, [q?.id]);
 
-  const answer = async (optionId: string, itemIds?: string[], words?: string) => {
+  const answer = async (optionId: string, itemIds?: string[], words?: string, skipAsk = false) => {
     if (!q || busy) return;
     const o = q.options.find((x) => x.id === optionId);
     const text = (words ?? note).trim();
-    if (o?.effect.type === "when" && !text) return startWhen(optionId);
+    if (o && asksWords(o.effect) && !text && !skipAsk) return startWhen(optionId);
     // "Prep the ticked ones" / "Mark ticked done" with nothing ticked and no note would do nothing.
     if (o && blockedOption(o.effect, ticks.length, text)) return;
     // Typed or ⌘↵ submit while still dictating: release the mic now, drop the late final result.
@@ -388,6 +388,8 @@ export function Focus({ q, total, fresh = 0, nav = 0, onHold, items, jobs = [], 
   const busyOn = q.itemId ?? (q.eventId ? items.find((i) => i.source.key === `cal:prep:${q.eventId}`)?.id : undefined);
   const agentBusy = Boolean(busyOn && jobs.some((j) => j.kind === "action" && j.itemId === busyOn && ["queued", "running", "blocked"].includes(j.status)));
   const agentAction = showAgentNow(q, item, agentBusy) ? agentNowAction(q, item) : undefined;
+  // The words the open input asks for: whose it is ("Not mine"), else when.
+  const whose = Boolean(whenFor && asksWords(q.options.find((o) => o.id === whenFor)?.effect) === "whose");
   const hovered = hover && hover !== "agent-now" ? q.options.find((o) => o.id === hover) : undefined;
   const hoverText = hover === "agent-now" && agentAction ? explainAgentNow(agentAction, { typed: Boolean(note.trim()) }) : hovered ? explainOption(hovered, q, { typed: Boolean(note.trim()) }) : undefined;
   return (
@@ -428,7 +430,11 @@ export function Focus({ q, total, fresh = 0, nav = 0, onHold, items, jobs = [], 
       ) : null}
       {whenFor ? (
         <div className="when-say">
+          {whose ? (
+            <div className="when-prompt">{heard && phase === "transcribing" ? <><span className="thinking"><i /><i /><i /></span> Transcribing…</> : heard ? <><span className="rec-dot" /> Listening — whose is it? <kbd>↵</kbd> when done</> : "Whose is it?"} <span>“Priya's” · “the vendor team” · “Sam's, he said so in standup”</span></div>
+          ) : (
           <div className="when-prompt">{heard && phase === "transcribing" ? <><span className="thinking"><i /><i /><i /></span> Transcribing…</> : heard ? <><span className="rec-dot" /> Listening — say when. <kbd>↵</kbd> when done</> : "When?"} <span>“booked it Thu 2pm” · “put it in Friday morning” · “remind me Monday”</span></div>
+          )}
           <div className="when-row">
             <input
               ref={whenRef}
@@ -443,7 +449,8 @@ export function Focus({ q, total, fresh = 0, nav = 0, onHold, items, jobs = [], 
                 if (e.key === "Escape") cancelWhen();
               }}
             />
-            <button className="opt primary" disabled={!note.trim() || busy} onClick={() => answer(whenFor, undefined, note)}>Set</button>
+            <button className="opt primary" disabled={!note.trim() || busy} onClick={() => answer(whenFor, undefined, note)}>{whose ? "Drop it" : "Set"}</button>
+            {whose && <button className="opt quiet" disabled={busy} onClick={() => { stopDictation(); setHeard(false); answer(whenFor, undefined, "", true); }}>Don't know</button>}
             <button className="skip" onClick={cancelWhen}>Cancel</button>
           </div>
         </div>

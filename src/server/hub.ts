@@ -6,7 +6,7 @@ import type {
   ActionKind, AgentReport, AwayBlock, CalendarEvent, Effect, Item, ItemKind, ItemStatus, Job, JournalEntry, NoteDecision, Question,
   QuestionOption, ServerEvent, Snapshot, SyncState, Coaching, CoachOutcome,
 } from "../shared/types.ts";
-import { type BulkRequest, deckGroup, deferHorizon, localDay, optionFor, setsStatus } from "../shared/batch.ts";
+import { type BulkRequest, deckGroup, deferHorizon, dropOption, localDay, optionFor, setsStatus } from "../shared/batch.ts";
 import { AGENT_NOW_LABEL, agentNowAction, itemAgentAction } from "../shared/explain-option.ts";
 import { PILE_AGENT_MAX, PILE_OPS, type PileOp } from "../shared/pile.ts";
 import { carrySlot, nextWorkdayAt } from "../shared/workday.ts";
@@ -264,6 +264,9 @@ export class Hub {
     };
     // checkClosed belongs to the close it was stamped with: any later status call (even a same-status settle) ends it.
     if (!patch.checkClosed && (next.status !== cur.status || (!opts.quiet && patch.status !== undefined))) delete next.checkClosed;
+    // Same for dropReason: it belongs to the drop it came with. Any later status write (a reopen, an agent's or a
+    // dedupe drop that gives none) clears it; a quiet same-status re-import leaves it.
+    if (cur.dropReason && patch.dropReason === undefined && (next.status !== cur.status || (!opts.quiet && patch.status !== undefined))) next.dropReason = null;
     this.store.putItem(next);
     this.emit({ type: "item", data: next });
     // A card kept for the close it was asked after (Question.askedClosed) belongs to that close: a reopen, or a later
@@ -687,6 +690,29 @@ export class Hub {
     this.updateItem(item.id, { notes: [...notes, { at: nowIso(), text }].slice(-20) });
   }
 
+  /**
+   * A status button. A drop with a reason records it (Item.dropReason). "Not mine" with words (whose it is, asked by
+   * the focus card) keeps them on the item as a note, so the owner is findable later, and journals them.
+   */
+  private statusEffect(id: string, effect: Extract<Effect, { type: "status" }>, note?: string) {
+    const reason = effect.status === "dropped" ? effect.reason : undefined;
+    // A typed "not mine" / "not real" (quickNote) is the pick itself, not whose it is.
+    const words = reason && REASON_WORDS.test(note ?? "") ? undefined : note?.trim();
+    if (reason === "notMine") {
+      const item = this.store.item(id);
+      let extra: Partial<Item> = { dropReason: reason };
+      if (item && words) {
+        // A typed note already landed on its own via note(); replace it rather than repeat it.
+        const notes = item.notes?.at(-1)?.text === words ? item.notes.slice(0, -1) : item.notes;
+        extra = { ...extra, notes: appendNote({ notes }, `Not mine. Whose: ${words}`) };
+      }
+      this.setStatus(id, "dropped", words ? `not mine, whose: ${words}` : "not mine", "you", true, extra);
+      return;
+    }
+    if (reason === "notReal") return void this.setStatus(id, "dropped", words ? `not real: ${words}` : "not real", "you", true, { dropReason: reason });
+    this.setStatus(id, effect.status, note ?? effect.note);
+  }
+
   /** Returns true when it journaled the "prompt → answer" line itself. */
   async applyEffect(effect: Effect, q: Question | undefined, opt: QuestionOption | undefined, note?: string, ctx: AnswerContext = {}): Promise<boolean> {
     let itemId = q?.itemId;
@@ -722,8 +748,8 @@ export class Hub {
         if (effect.itemId) {
           // A batched card: skip items that moved on since it was asked (closed on their own card).
           const it = this.store.item(effect.itemId);
-          if (it && !["done", "dropped"].includes(it.status)) this.setStatus(it.id, effect.status, note ?? effect.note);
-        } else if (itemId) this.setStatus(itemId, effect.status, note ?? effect.note);
+          if (it && !["done", "dropped"].includes(it.status)) this.statusEffect(it.id, effect, note);
+        } else if (itemId) this.statusEffect(itemId, effect, note);
         else answerLine();
         break;
       case "schedule":
@@ -2005,10 +2031,18 @@ export function label(s: ItemStatus) {
   }[s];
 }
 
+/** A typed note that is only the reason word: the pick, not whose it is. */
+const REASON_WORDS = /^\s*not (mine|real)[.!\s]*$/i;
+
 /** Agents write options in English. Map the obvious ones to real effects. */
 export function effectFromLabel(label: string): Effect {
   const l = label.toLowerCase();
-  if (/\b(drop|kill|reject|not mine|close it out)\b/.test(l)) return { type: "status", status: "dropped" };
+  // The old combined "Not mine / not real" wording says neither: a plain drop.
+  const mine = /\bnot mine\b/.test(l);
+  const real = /\bnot real\b/.test(l);
+  if (mine !== real) return { type: "status", status: "dropped", reason: mine ? "notMine" : "notReal" };
+  if (mine && real) return { type: "status", status: "dropped" };
+  if (/\b(drop|kill|reject|close it out)\b/.test(l)) return { type: "status", status: "dropped" };
   if (/\b(mark done|done|closed?|resolved|shipped)\b/.test(l) && !/not done/.test(l)) return { type: "status", status: "done" };
   if (/\bwait/.test(l)) return { type: "status", status: "waiting" };
   if (/\btoday\b/.test(l)) return { type: "status", status: "today" };
@@ -2116,7 +2150,13 @@ export function quickNote(text: string, q: Pick<Question, "options">): NoteDecis
   const t = text.trim().toLowerCase().replace(/[.!\s]+$/, "");
   if (t.split(/\s+/).length > 4) return undefined;
   const statusOpt = (s: ItemStatus) => q.options.find((o) => setsStatus(o.effect, s))?.id ?? null;
-  if (/^(drop|drop it|drop this|drop that|kill|kill it|reject|bin it|not mine|not real|not relevant)$/.test(t)) return { pick: statusOpt("dropped"), status: "dropped" };
+  // "not mine" / "not real" pick the button with that reason when the card has one (the Captured card).
+  const why = t === "not mine" ? "notMine" : t === "not real" ? "notReal" : undefined;
+  const withWhy = why && q.options.find((o) => o.effect.type === "status" && o.effect.status === "dropped" && o.effect.reason === why)?.id;
+  if (withWhy) return { pick: withWhy, status: "dropped" };
+  // No button with that reason: a plain drop, never the other reason.
+  if (why) return { pick: q.options.find((o) => o.effect.type === "status" && o.effect.status === "dropped" && !o.effect.reason)?.id ?? null, status: "dropped" };
+  if (/^(drop|drop it|drop this|drop that|kill|kill it|reject|bin it|not mine|not real|not relevant)$/.test(t)) return { pick: dropOption(q.options)?.id ?? null, status: "dropped" };
   if (/^(done|already done|it'?s done|resolved|handled|sorted|closed)$/.test(t)) return { pick: statusOpt("done"), status: "done" };
   if (/^(do it|go|go ahead|yes,? do it|send an agent)$/.test(t)) {
     const go = q.options.find((o) => o.effect.type === "dispatch")?.id;

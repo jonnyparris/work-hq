@@ -282,6 +282,14 @@ after a meeting with others ends, and again at 45–60 min if that meeting is st
 not only on its 30-min cadence. Gemini notes often land after 25 min: of 10 cards a scan closed in October, 3 closed
 by 25 min and 9 by 60. With the transcript sweep on, a meeting joins the card only after 60 min (`REVIEW_HOLD_MIN`); the meeting row takes dictation until then.
 
+**Two drops on the Captured card.** "Not mine (someone else's)" and "Not real (didn't happen)" both drop the item and
+stamp `dropReason`. Only a drop that isn't `notMine` goes into the transcript sweep's "Rejected, don't re-extract"
+list (`rejectedTranscriptTitles`); a Not mine item stays under Known (and findTwin skips a re-add for 14 days after its last write). On the
+focus card Not mine first asks whose it is (say or type; "Don't know" skips) and keeps the answer as an item note.
+Typed "not mine" / "not real" pick the matching button; a generic drop (typed "drop it", the deck's "Not real — drop
+all", triage's drop op) takes a plain drop, else Not real (`dropOption`), never Not mine: a generic drop always fed the sweep. Any later status write
+(`updateItem`), or a drop with no reason, clears `dropReason`; a quiet same-status re-import keeps it.
+
 **Typed notes are answers.** ⌘↵ in a question's note field posts to `/api/questions/:id/note`. "drop", "done"
 and "do it" map straight to an option. Anything else goes to a tool-less pi call (`notePrompt`). It returns one
 decision: one of the question's options, a status, a time (handled like "Scheduled for…"), or an agent with

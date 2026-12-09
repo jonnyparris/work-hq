@@ -506,7 +506,10 @@ export class Prompter {
             opt("today", "Mine, today", { type: "status", status: "today" }, act ? "quiet" : "primary"),
             opt("later", "Mine, later", { type: "status", status: "proposed" }),
             WHEN_OPT,
-            opt("notmine", "Not mine / not real", { type: "status", status: "dropped" }, "danger"),
+            // Two drops, two meanings: only "Not real" teaches the transcript sweep it was a false catch
+            // (prompts.rejectedTranscriptTitles). "Not mine" asks whose it is (web focus card).
+            opt("notmine", "Not mine (someone else's)", { type: "status", status: "dropped", reason: "notMine" }, "danger"),
+            opt("notreal", "Not real (didn't happen)", { type: "status", status: "dropped", reason: "notReal" }, "danger"),
           ],
           // An answer that leaves it in inbox (verify, a dispatch that finished without triage) waits before re-asking.
           cooldownMin: 30,

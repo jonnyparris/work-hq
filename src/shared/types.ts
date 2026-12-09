@@ -74,6 +74,9 @@ export interface Item {
   };
   /** Blog-post ideas only. */
   post?: PostInfo;
+  /** Why it was dropped, when the owner said (the Captured card's two drop buttons). `notMine` = real, but someone
+   *  else's: kept off the transcript sweep's rejected list. Null once a later status change leaves it stale. */
+  dropReason?: DropReason | null;
   /** Last time the owner confirmed the state themselves. The whole point of the app. */
   confirmedAt?: string;
   /** What the owner typed about it (plus Work HQ's replies and agents' notes, marked by `who`). Kept apart from
@@ -98,6 +101,9 @@ export interface Item {
   createdAt: string;
   updatedAt: string;
 }
+
+/** notMine = it happened, it's someone else's job · notReal = it didn't happen / a false catch. */
+export type DropReason = "notMine" | "notReal";
 
 export interface NextStep {
   /** MR / GitHub PR / JIRA URLs. Due once every one has landed: MR merged and on its target, PR merged, ticket done. */
@@ -200,7 +206,7 @@ export interface QuestionOption {
 
 export type Effect =
   /** `itemId` targets another item than the question's (a batched card's "mark all done" is a multi of these). */
-  | { type: "status"; status: ItemStatus; note?: string; itemId?: string }
+  | { type: "status"; status: ItemStatus; note?: string; itemId?: string; /** with status dropped: why (Item.dropReason) */ reason?: DropReason }
   /** `inMin` is relative to when it's answered (wins over `at`, which is fixed when asked). */
   | { type: "schedule"; at: string; label: string; inMin?: number }
   | { type: "snooze"; minutes: number }

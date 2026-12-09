@@ -39,7 +39,10 @@ const host = (url: string) => { try { return new URL(url).host || url; } catch {
 /** One effect, no card tail. */
 function effectLine(e: Effect, q?: Question): string {
   switch (e.type) {
-    case "status": return statusLine(e.status);
+    case "status":
+      if (e.status === "dropped" && e.reason === "notMine") return "Drops it as someone else's. On this card it asks whose it is first and keeps that with the item. The transcript watcher still counts it as real. No agent is sent";
+      if (e.status === "dropped" && e.reason === "notReal") return "Drops it as a false catch: it didn't happen. The transcript watcher learns not to pull it out again. No agent is sent";
+      return statusLine(e.status);
     case "schedule": return `Schedules it for ${e.inMin ? `${mins(e.inMin)} from now` : e.label}. No agent is sent. An "It's time" card comes back then`;
     case "snooze": return `Hides this card for ${mins(e.minutes)}. Nothing about the item changes, and the same card comes back`;
     case "dispatch":
@@ -128,4 +131,14 @@ export const AGENT_NOW_LABEL = "Agent: deal with it now";
 
 export function explainAgentNow(action: ActionKind, opts: { typed?: boolean } = {}): string {
   return `${AGENT[action]}. The item moves to "doing" and this card closes. When the agent finishes or gets stuck, it reports back with a card.${opts.typed ? " Your note goes to the agent." : ""}`;
+}
+
+/**
+ * Buttons that ask for words on the focus card before they act: "Scheduled for…" asks when, "Not mine" asks whose it
+ * is (kept on the item; "Don't know" drops it without). Number keys go the same way.
+ */
+export function asksWords(e?: Effect): "when" | "whose" | undefined {
+  if (e?.type === "when") return "when";
+  if (e?.type === "status" && e.status === "dropped" && e.reason === "notMine") return "whose";
+  return undefined;
 }

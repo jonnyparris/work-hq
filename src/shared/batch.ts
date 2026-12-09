@@ -22,7 +22,7 @@ export interface GroupInfo {
 /** Listed in deck order: quickest first. */
 export const GROUPS: Record<DeckGroup, GroupInfo> = {
   review: { label: "Meetings that ended", effort: "quick", ops: { dismiss: "Nothing new — clear all" } },
-  inbox: { label: "Captured", effort: "quick", ops: { dispatch: "Send agents", dismiss: "All later", drop: "Not mine — drop all", defer: "Defer" } },
+  inbox: { label: "Captured", effort: "quick", ops: { dispatch: "Send agents", dismiss: "All later", drop: "Not real — drop all", defer: "Defer" } },
   waiting: { label: "Still waiting", effort: "quick", ops: { dispatch: "Chase all", dismiss: "Keep waiting", defer: "Defer" } },
   due: { label: "It's time", effort: "quick", ops: { dispatch: "Send agents", defer: "Push" } },
   state: { label: "State unknown / kill date", effort: "agent", ops: { dispatch: "Check all for me", defer: "Defer" } },
@@ -72,6 +72,17 @@ export function setsStatus(e: Effect, s: ItemStatus): boolean {
   return e.type === "multi" && e.effects.length > 0 && e.effects.every((x) => x.type === "status" && x.status === s);
 }
 
+/**
+ * The drop a generic "drop" means (bulk drop, a typed "drop it"): a plain drop, else "Not real" (the Captured card).
+ * Never "Not mine" (undefined when that's the only drop): that one keeps the item off the transcript sweep's rejected list, and a
+ * plain drop always fed it.
+ */
+export function dropOption<T extends Pick<QuestionOption, "effect">>(o: T[]): T | undefined {
+  const drops = o.filter((x) => setsStatus(x.effect, "dropped"));
+  const why = (x: T) => (x.effect.type === "status" ? x.effect.reason : undefined);
+  return drops.find((x) => !why(x)) ?? drops.find((x) => why(x) !== "notMine");
+}
+
 /** Which of this question's own options a bulk op means. Undefined = op doesn't apply here. */
 export function optionFor(q: Pick<Question, "key" | "kind" | "options">, op: Exclude<BulkOp, "defer">): QuestionOption | undefined {
   const o = q.options;
@@ -84,7 +95,7 @@ export function optionFor(q: Pick<Question, "key" | "kind" | "options">, op: Exc
     case "done":
       return o.find((x) => setsStatus(x.effect, "done"));
     case "drop":
-      return o.find((x) => setsStatus(x.effect, "dropped"));
+      return dropOption(o);
     case "dismiss": {
       const g = deckGroup(q);
       if (g === "review") return o.find((x) => x.id === "none");

@@ -326,7 +326,8 @@ export const REJECTED_CAP = 40;
 
 /**
  * Titles of transcript items dropped with a confirmedAt stamp in the last REJECTED_DAYS, newest first: the owner's
- * drops ("Not mine / not real", Reject, Drop it), an agent's PATCH drop, a stale-proposal retirement. Merged
+ * drops ("Not real", Reject, Drop it), an agent's PATCH drop, a stale-proposal retirement. "Not mine" (dropReason
+ * notMine) is left out: the task was real, only someone else's, so it isn't a false extraction to learn from. Merged
  * duplicates (Hub.dedupeExisting) carry no stamp and stay under Known. 19 of 24 answered transcript cards by 11-10
  * were dismissals, so the sweep gets these as negative examples. The window reads confirmedAt, not updatedAt, which
  * any later write bumps. A card note or a title/kind edit re-stamps confirmedAt, so it brings an old drop back in.
@@ -334,7 +335,7 @@ export const REJECTED_CAP = 40;
 export function rejectedTranscriptTitles(items: Item[], now = Date.now()): string[] {
   const from = new Date(now - REJECTED_DAYS * 86_400_000).toISOString();
   return items
-    .filter((i) => i.source.type === "transcript" && i.status === "dropped" && i.confirmedAt && i.confirmedAt >= from)
+    .filter((i) => i.source.type === "transcript" && i.status === "dropped" && i.dropReason !== "notMine" && i.confirmedAt && i.confirmedAt >= from)
     .sort((a, b) => b.confirmedAt!.localeCompare(a.confirmedAt!))
     .slice(0, REJECTED_CAP)
     .map((i) => i.title);
@@ -353,7 +354,7 @@ key: "transcript:<docId>:<short-slug>" }; confidence 0-1.
 Known items (don't duplicate):
 ${known.slice(0, 120).map((t) => `- ${t}`).join("\n") || "- (none)"}
 
-Rejected, don't re-extract: these were dropped (not ${owner.name}'s, not real, or not being done). Don't
+Rejected, don't re-extract: these were dropped (not real, or not being done). Don't
 output them again, reworded or not:
 ${rejected.map((t) => `- ${t}`).join("\n") || "- (none)"}
 
