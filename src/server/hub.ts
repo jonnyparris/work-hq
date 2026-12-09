@@ -1616,6 +1616,27 @@ export class Hub {
     if (blocks.length && !ok.length) return;
     const list = ok.slice(0, 200).map((b) => ({ title: String(b.title ?? "").slice(0, 200), start: b.start, end: b.end }));
     this.store.setKv("calendarAway", JSON.stringify(list));
+    // A block reported after its meetings were listed: take them off the open review cards and the day's list.
+    // Not restored if the block goes away later (today's come back from the calendar; an earlier day's don't).
+    if (list.length) dropMeeting(this, (m) => this.missedAway(m), new Date(), "out of office");
+  }
+
+  /** Out-of-office time covers the meeting start to end (no end: its start), back-to-back blocks counting as one, like
+   *  offDays: you weren't there, so no "anything you committed to?" for it. A short block it only overlaps (a 45-min
+   *  creche pickup) doesn't count. */
+  missedAway(m: { start?: string; end?: string }): boolean {
+    const start = m.start ? Date.parse(m.start) : NaN;
+    if (Number.isNaN(start)) return false;
+    const end = m.end === undefined ? start : Date.parse(m.end);
+    if (Number.isNaN(end)) return false;
+    let t = start;
+    for (let i = 0; i < 200; i++) {
+      const b = this.awayAt(new Date(t));
+      if (!b) return false;
+      t = awayMs(b.end);
+      if (t >= end) return true;
+    }
+    return false;
   }
 
   /** Out-of-office blocks plus the calendar's holiday blocks (isHolidayBlock). */

@@ -693,6 +693,66 @@ describe("meeting-ended cards from earlier days", () => {
     expect(hub.store.questions("open").filter((q) => q.kind === "review")).toHaveLength(1);
   });
 
+  // it_mx8aqb93zi5o4: the plan, prep and wrap cards skip away time (holdForAway); the meeting list didn't, so a
+  // meeting you accepted before booking the day off came back on the next morning's card.
+  test("a meeting inside an out-of-office block goes on neither the end-of-day nor the morning card", () => {
+    const away = (list: unknown) => hub.ingestReport({ summary: "x", events: [], away: list } as any, "calendar");
+    away([{ title: "PTO", start: "2026-09-24", end: "2026-09-25" }]);
+    hub.setEvents([ev("a", "Design sync", 14, 24)], "2026-09-24");
+    for (const h of [15, 17, 18]) p.tick(thu(h, 40));
+    p.tick(new Date(2026, 8, 25, 9));
+    expect(hub.store.questions("open").filter((q) => q.kind === "review")).toHaveLength(0);
+    // A morning off: the 10:00 inside it stays off, the 15:00 after it is still asked about.
+    const h2 = new Hub(new Store(":memory:"));
+    h2.ingestReport({ summary: "x", events: [], away: [{ title: "OOO", start: thu(8).toISOString(), end: thu(12).toISOString() }] } as any, "calendar");
+    h2.setEvents([ev("a", "Design sync", 10, 24), ev("b", "Ops review", 15, 24)], "2026-09-24");
+    new Prompter(h2).tick(thu(17, 40));
+    expect(h2.store.questions("open").filter((q) => q.kind === "review").map((q) => [q.key, q.context])).toEqual([["reviews:eod:2026-09-24", "- Ops review"]]);
+  });
+
+  test("an out-of-office block reported after the meeting was listed still takes it off", () => {
+    const sweep = (h: Hub, list: unknown) => h.ingestReport({ summary: "x", events: [], away: list } as any, "calendar");
+    // Morning off, reported at noon: the 10:00 was listed at 11:40, the end-of-day card doesn't get it.
+    hub.setEvents([ev("a", "Design sync", 10, 24), ev("b", "Ops review", 15, 24)], "2026-09-24");
+    p.tick(thu(11, 40));
+    sweep(hub, [{ title: "OOO", start: thu(8).toISOString(), end: thu(12).toISOString() }]);
+    hub.setEvents([ev("a", "Design sync", 10, 24), ev("b", "Ops review", 15, 24)], "2026-09-24");
+    p.tick(thu(17, 40));
+    expect(hub.store.questions("open").filter((q) => q.kind === "review").map((q) => q.context)).toEqual(["- Ops review"]);
+    // Reported after the end-of-day card was asked: the open card loses it.
+    const h3 = new Hub(new Store(":memory:"));
+    h3.setEvents([ev("a", "Design sync", 10, 24), ev("b", "Ops review", 15, 24)], "2026-09-24");
+    new Prompter(h3).tick(thu(17, 40));
+    const eod = () => h3.store.questions("open").filter((q) => q.kind === "review").map((q) => q.context);
+    expect(eod()).toEqual(["- Design sync\n- Ops review"]);
+    sweep(h3, [{ title: "OOO", start: thu(8).toISOString(), end: thu(12).toISOString() }]);
+    expect(eod()).toEqual(["- Ops review"]);
+    // A short block the meeting only overlaps (creche pickup 14:50-15:10, Ops review 15:00-15:30) leaves it on.
+    sweep(h3, [{ title: "Out of office - creche pickup", start: thu(14, 50).toISOString(), end: thu(15, 10).toISOString() }]);
+    expect(eod()).toEqual(["- Ops review"]);
+    // A minute's gap between two blocks: not covered, it stays.
+    sweep(h3, [
+      { title: "Out of office - creche pickup", start: thu(14, 50).toISOString(), end: thu(15, 10).toISOString() },
+      { title: "OOO", start: thu(15, 11).toISOString(), end: thu(16).toISOString() },
+    ]);
+    expect(eod()).toEqual(["- Ops review"]);
+    // Back-to-back blocks count as one span: 14:50-15:10 then 15:10-16:00 cover it, the card closes.
+    sweep(h3, [
+      { title: "Out of office - creche pickup", start: thu(14, 50).toISOString(), end: thu(15, 10).toISOString() },
+      { title: "OOO", start: thu(15, 10).toISOString(), end: thu(16).toISOString() },
+    ]);
+    expect(eod()).toEqual([]);
+    // Day off reported after the rollover: the next morning's card loses it and closes.
+    const h2 = new Hub(new Store(":memory:"));
+    const p2 = new Prompter(h2);
+    h2.setEvents([ev("a", "Design sync", 10, 24)], "2026-09-24");
+    p2.tick(thu(11, 40));
+    p2.tick(new Date(2026, 8, 25, 7));
+    expect(h2.store.questions("open").filter((q) => q.kind === "review").map((q) => q.key)).toEqual(["reviews:2026-09-25"]);
+    sweep(h2, [{ title: "PTO", start: "2026-09-24", end: "2026-09-25" }]);
+    expect(h2.store.questions("open").filter((q) => q.kind === "review")).toHaveLength(0);
+  });
+
   test("meetings are listed in meeting order, whichever tick found them", () => {
     hub.setEvents([ev("c", "Ops review", 16)], "2026-09-23");
     p.tick(at(17, 40));

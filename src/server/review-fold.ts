@@ -166,7 +166,8 @@ export const isMeeting = (ev: { id: string; title?: string; start?: string }) =>
   m.eventId === ev.id || Boolean(m.start && ev.start && ev.title !== undefined && m.title === ev.title && m.start === ev.start);
 
 /**
- * One meeting was answered elsewhere (words from its row, hub.markReviewed): take the rows `match` picks (isMeeting)
+ * One meeting was answered elsewhere (words from its row, hub.markReviewed), or meetings an out-of-office block covers
+ * (hub.setAway, reason "out of office"): take the rows `match` picks (isMeeting, hub.missedAway)
  * off every open folded card (closing one left empty, with `reason`) and off the day's unrecorded list, so the next
  * tick doesn't put it back. Only matched rows go: nothing else on a card changes. Returns the cards it closed.
  */

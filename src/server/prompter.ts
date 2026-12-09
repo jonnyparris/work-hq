@@ -996,6 +996,8 @@ export class Prompter {
     const hold = sweepOn("transcripts") ? REVIEW_HOLD_MIN * MIN : 0;
     for (const ev of this.hub.todayEvents(now)) {
       if (ev.response === "declined") continue;
+      // Inside an out-of-office block: you weren't there (hub.missedAway). One reported later: hub.setAway drops it.
+      if (this.hub.missedAway(ev)) continue;
       // Only you on the invite (e.g. a personal block mirrored from a personal address): not a meeting.
       if (ev.attendees?.length && ev.attendees.every((a) => isOwner(a))) continue;
       if (!reviewable(ev)) continue;
