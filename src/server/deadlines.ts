@@ -15,7 +15,8 @@ const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 const MON = "(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?";
 const DOW = "(mon|tue|wed|thu|fri|sat|sun)(?:day|s|nesday|rsday|urday|sday)?\\b";
-const CUE = "(?:by|due(?:\\s+(?:on|by))?|before|until|till|no later than|target(?:ed)?(?:\\s+(?:for|of|is))?|deadline(?:\\s+(?:is|of))?:?)\\s+(?:the\\s+|on\\s+)?";
+/** Words that introduce a deadline ("due by", "no later than"). dedupe.ts reuses it: a moved due date isn't new work. */
+export const CUE = "(?:by|due(?:\\s+(?:on|by))?|before|until|till|no later than|target(?:ed)?(?:\\s+(?:for|of|is))?|deadline(?:\\s+(?:is|of))?:?)\\s+(?:the\\s+|on\\s+)?";
 const ORD = "(?:st|nd|rd|th)?";
 
 /** A date phrase right after a cue word. Order matters: longer forms first. */

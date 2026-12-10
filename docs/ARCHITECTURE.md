@@ -239,7 +239,13 @@ The thresholds are strict on purpose: titles that both name MRs/PRs (`!18`, `#7`
 even under one ticket key; the same goes for ticket keys, and for titles that both name refs and share none. Dates, times and
 1-2 digit counters ("10-27 09:58", "day 8") don't count as words, since memory rewrites them when it rewords
 a todo; titles whose small numbers differ need 4 shared words, not 3. Titles that both have 3+ digit numbers
-(ids, amounts, years) and share none are different work, like different tickets. Accents are folded ("Apéro" = "Apero").
+(ids, amounts, years) and share none are different work, like different tickets. So are titles that both
+have full dates (`2026-10-19` vs `2026-10-26`, e.g. weekly reports) unless one title's full dates are all in the
+other (so ranges that share only an end differ). A short date, a full date on one side only, or the date right after a
+kill or deadline cue (`kill 2026-11-11` → `kill 2026-11-20`; "kill on", "due date", and the `deadlines.ts` cues: by,
+due, before, until, target…) still doesn't count: memory moves those. A full-date range after a cue counts in full (`due 2026-10-19→2026-10-26`, also
+`-`, `–`, `to`), so a moved kill range is a second item; a short far end (`2026-10-19→10-26`) isn't parsed. A report titled only by its due date isn't
+told apart, and slash or dot dates (`2026/10/19`) aren't full dates. Accents are folded ("Apéro" = "Apero").
 
 - Twin is open → the new one is merged into it (links and people added, title and status kept).
 - Twin is one you closed → it isn't re-added. The journal says so (`Not re-adding …`).

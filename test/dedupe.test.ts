@@ -24,6 +24,20 @@ describe("sameWork", () => {
     ["PAY-1899 (fed entitlements): Action Needed on you, day 8", "PAY-1899 (fed entitlements): Action Needed on you since 10-28 (day 11), 10th file"],
     // Same MR named, one title also names the ticket: still the same work.
     ["Review !1234: Acme dashboard empty state fix", "PAY-1899 review !1234: Acme dashboard empty state fix"],
+    // Full dates that overlap, or written with and without zero padding, are the same date.
+    ["Review and publish BR Weekly Metrics for week 2026-10-19", "Review and publish BR Weekly Metrics for week 2026-10-19 (re-filed 2026-10-27)"],
+    ["Review and publish BR Weekly Metrics for week 2026-1-5", "Review and publish BR Weekly Metrics for week 2026-01-05"],
+    // A moved kill or due date is the same work; so is a full date on one side only.
+    ['Blog "Give your agents their own chat room": final kill 2026-11-11', 'Blog "Give your agents their own chat room": final kill 2026-11-20'],
+    ["Approvals check: review noise and keep or kill (kill date 2026-10-25)", "Approvals check: review noise and keep or kill (kill date 2026-11-08)"],
+    ["Confirm a merge reached the target branch (carryover 09-24, due 2026-10-02)", "Confirm a merge reached the target branch (carryover 09-24, due 2026-10-09)"],
+    ["Review and publish BR Weekly Metrics for week 2026-10-19", "Review and publish BR Weekly Metrics for this week"],
+    ["Confirm a merge reached the target branch (carryover 09-24, due by 2026-10-02)", "Confirm a merge reached the target branch (carryover 09-24, by 2026-10-09)"],
+    ['Blog "Give your agents their own chat room": kill on 2026-11-11', 'Blog "Give your agents their own chat room": kill on 2026-11-20'],
+    ["Confirm a merge reached the target branch due date 2026-10-19", "Confirm a merge reached the target branch due date 2026-10-26"],
+    ["Confirm a merge reached the target branch (deadline date: 2026-10-19)", "Confirm a merge reached the target branch (deadline date: 2026-10-26)"],
+    // An arrow after a cue date isn't a range unless a full date follows it.
+    ["Send the Acme launch deck, due 2026-10-19 → Mo", "Send the Acme launch deck, due 2026-10-26 → Mo"],
   ];
   const different: Array<[string, string]> = [
     ["Sam mentioned you on PAY-1741: answer, hand to the owner, or ignore", "Kai mentioned you on SEC-130437: answer, hand to the owner, or ignore"],
@@ -54,6 +68,16 @@ describe("sameWork", () => {
     ["PAY-1899 / PAY-1900 Acme billing export retry", "PAY-1899 / PAY-1901 Acme billing export retry"],
     // Ticket keys still separate otherwise-identical titles.
     ["PAY-1899 (fed entitlements): Action Needed on you, day 8", "PAY-1900 (fed entitlements): Action Needed on you, day 8"],
+    // Different full dates on both sides are different work (12-09: three BR Weekly Metrics weeks merged into one).
+    ["Review and publish BR Weekly Metrics for week 2026-10-19", "Review and publish BR Weekly Metrics for week 2026-10-26"],
+    ["Review and publish BR Weekly Metrics for week 2026-11-16", "Review and publish BR Weekly Metrics for week 2026-10-26"],
+    // Ranges that share only an end are different weeks.
+    ["Review and publish BR Weekly Metrics for 2026-10-19→2026-10-26", "Review and publish BR Weekly Metrics for 2026-10-26→2026-11-02"],
+    // After a cue, a range counts in full: it names the period, not a movable deadline. So a moved kill range splits.
+    ["Review and publish BR Weekly Metrics due 2026-10-19→2026-10-26", "Review and publish BR Weekly Metrics due 2026-10-26→2026-11-02"],
+    ["Review and publish BR Weekly Metrics due 2026-10-12→2026-10-26", "Review and publish BR Weekly Metrics due 2026-10-19→2026-10-26"],
+    ["Review and publish BR Weekly Metrics due 2026-10-12 - 2026-10-26", "Review and publish BR Weekly Metrics due 2026-10-19 to 2026-10-26"],
+    ['Blog "Give your agents their own chat room": final kill 2026-11-11→2026-11-20', 'Blog "Give your agents their own chat room": final kill 2026-11-12→2026-11-20'],
   ];
   for (const [a, b] of same) test(`same: ${a}`, () => expect(sameWork(a, b)).toBe(true));
   for (const [a, b] of different) test(`different: ${a}`, () => expect(sameWork(a, b)).toBe(false));
@@ -83,6 +107,26 @@ describe("cross-source duplicates", () => {
     hub.setStatus(a.id, "dropped");
     const b = hub.createItem({ title: "Q4 planning with Dana and Lee", status: "inbox", source: { type: "voice" } });
     expect(b.id).not.toBe(a.id);
+  });
+
+  test("a weekly report for another week is a new item, not merged into the open one (12-09: three weeks merged into one)", () => {
+    const open = hub.createItem({ title: "Review and publish BR Weekly Metrics for week 2026-10-26", status: "today", source: { type: "voice" } });
+    const other = hub.createItem({ title: "Review and publish BR Weekly Metrics for week 2026-10-19", status: "proposed", source: { type: "agent", key: "agent:brwm-10-19" } });
+    expect(other.id).not.toBe(open.id);
+    expect(hub.store.itemBySourceKey("agent:brwm-10-19")?.id).toBe(other.id);
+  });
+
+  test("a week the owner closed doesn't swallow another week, but still blocks its own", () => {
+    const closed = hub.createItem({ title: "Review and publish BR Weekly Metrics for week 2026-10-19", status: "proposed", source: { type: "memory", key: "memory:brwm-10-19" } });
+    hub.setStatus(closed.id, "done");
+    const open = hub.createItem({ title: "Review and publish BR Weekly Metrics for week 2026-10-26", status: "today", source: { type: "voice" } });
+    const next = hub.createItem({ title: "Review and publish BR Weekly Metrics for week 2026-11-16", status: "proposed", source: { type: "memory", key: "memory:brwm-11-16" } });
+    expect([closed.id, open.id]).not.toContain(next.id);
+    expect(hub.store.journal().some((j) => j.text.startsWith("Not re-adding"))).toBe(false);
+    // Same week again under another key: the closed one still wins, so the rule didn't just turn dedupe off.
+    const again = hub.createItem({ title: "Review and publish BR Weekly Metrics for week 2026-10-19", status: "proposed", source: { type: "agent", key: "agent:brwm-10-19" } });
+    expect(again.id).toBe(closed.id);
+    expect(hub.store.journal().some((j) => j.text.startsWith("Not re-adding"))).toBe(true);
   });
 
   test("checks and manual adds are never merged", () => {

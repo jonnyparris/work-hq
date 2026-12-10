@@ -7,6 +7,7 @@
 // makes is a true duplicate. Missing a duplicate costs one extra question; a false merge hides work.
 
 import type { Item } from "../shared/types.ts";
+import { CUE } from "./deadlines.ts";
 
 const STOP = new Set(
   ("the a an and or of to for in on with by at from is are be it its this that you your my our we i as into than then " +
@@ -19,6 +20,28 @@ const SKIP_SOURCES = new Set<Item["source"]["type"]>(["check", "calendar", "manu
 
 // Dates and times ("2026-11-11", "10-27", "09:58", "10-06→08"). Not inside ticket keys (letter or dash before).
 const DATE_TIME = /(?<![\p{L}\p{N}-])(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[-/]\d{1,2}(?:→\d{1,2})?|\d{1,2}:\d{2}(?::\d{2})?)(?!\p{N})/gu;
+
+// Full dates only, same lookarounds as DATE_TIME. A date right after a kill cue ("kill", "kill on", "kill date") or
+// a deadline cue (deadlines.ts CUE: by, due, before, until, target, deadline…; plus "due date") is skipped: memory
+// moves those ("final kill 2026-11-11" → "…2026-11-20") and the work stays the same. Unless it starts a full-date range.
+const RANGE_END = /^\s*(?:→|–|—|-|to)\s*\d{4}-\d{1,2}-\d{1,2}(?!\p{N})/u;
+const ISO_DATE = /(?<![\p{L}\p{N}-])(\d{4})-(\d{1,2})-(\d{1,2})(?!\p{N})/gu;
+const MOVABLE = new RegExp(`\\b(?:kill(?:\\s+(?:on|date))?:?\\s+|(?:due|deadline)\\s+date:?\\s+|${CUE})$`, "i");
+
+/** Full dates in a title that name the work, zero-padded so 2026-1-5 and 2026-01-05 match. */
+function isoDates(title: string): Set<string> {
+  const out = new Set<string>();
+  for (const m of title.matchAll(ISO_DATE)) {
+    // Only a single date right after the cue. A range ("due 2026-10-19→2026-10-26") names the period, so both ends count.
+    const startsRange = RANGE_END.test(title.slice(m.index + m[0].length));
+    if (!startsRange && MOVABLE.test(title.slice(0, m.index))) continue;
+    const [, y, mo, d] = m;
+    out.add(`${y}-${mo.padStart(2, "0")}-${d.padStart(2, "0")}`);
+  }
+  return out;
+}
+
+const subset = (a: Set<string>, b: Set<string>) => [...a].every((x) => b.has(x));
 
 /** Lowercased words with dates and times removed. Accents folded: ASCII-only split "Apéro" into "ap" + "ro". */
 function words(title: string): string[] {
@@ -73,6 +96,12 @@ export function sameWork(a: string, b: string): boolean {
   if (differ(ra.tickets, rb.tickets)) return false;
   // Both name refs but share none (a ticket vs an MR): different work.
   if (disjoint(new Set([...ra.tickets, ...ra.changes]), new Set([...rb.tickets, ...rb.changes]))) return false;
+  // Full dates on both sides are different work unless one title's dates are all in the other (weekly reports for
+  // different weeks; "10-19→10-26" vs "10-26→11-02" share an end but not the range). Short dates ("10-27"),
+  // one-sided full dates and kill/due dates are what memory rewrites when it rewords a todo, so they don't count.
+  const da = isoDates(a);
+  const db = isoDates(b);
+  if (da.size && db.size && !subset(da, db) && !subset(db, da)) return false;
   // Different ids, amounts or years ("invoice 1042" vs "invoice 2231") are different work, like different tickets.
   const na = numbers(a);
   const nb = numbers(b);
