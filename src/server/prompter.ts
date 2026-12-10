@@ -564,6 +564,10 @@ export class Prompter {
       // One decision, one card. An open proposal card already asks do-or-reject (11-05 it_mw470qfbthyrj got both in one
       // tick); an open It's time card carries "Kill it" (syncDueKills).
       if (openKeys.has(`proposal:${it.id}`) || (it.scheduledFor && openKeys.has(`due:${it.id}:${it.scheduledFor}`))) continue;
+      // A proposal card that yielded its slot within its cooldown was likely never seen: while the item is still
+      // proposed, don't ask Kill it in its place before the kill date has passed. 11-19 proposal:it_mwe701x4nyu98
+      // yielded at 23:51 and its kill card asked at 00:00.
+      if (days >= 0 && it.status === "proposed" && isProposalItem(it) && this.yieldedLately(it.id, now)) continue;
       // Proposals and work-shaped items: "do it" on this card sends an agent (quickNote picks the dispatch option).
       // 11-12 "do it" on it_mw5m4rjjysw1k's kill card became "Do it today"; no agent ran and the card came back 11-18.
       const work = isProposalItem(it) || actionFor(it)?.action === "work";
@@ -1173,6 +1177,13 @@ export class Prompter {
     this.hub.emit({ type: "question", data: q });
   }
 
+  /** The item's proposal card last closed by yielding its slot, within the proposal cooldown. */
+  private yieldedLately(itemId: string, now: Date) {
+    const last = this.hub.store.lastAnswered(`proposal:${itemId}`);
+    const at = last?.answer === YIELDED ? last.answeredAt : undefined;
+    return Boolean(at) && now.getTime() - Date.parse(at ?? "") < PROPOSAL_COOLDOWN_MIN * 60_000;
+  }
+
   /**
    * Open proposal cards give their slot up ('yielded'; the item stays proposed and is asked again after the card's
    * cooldown, like an answer):
@@ -1216,7 +1227,7 @@ export class Prompter {
     const left: Question[] = [];
     for (const q of cards) {
       if (!away && movable(q) && ageFrom(q) < before) {
-        this.hub.expireQuestion(q.id, "yielded");
+        this.hub.expireQuestion(q.id, YIELDED);
         closed++;
       } else left.push(q);
     }
@@ -1247,7 +1258,7 @@ export class Prompter {
     all.sort((a, b) => ahead(a.it, b.it) || Number(!a.q) - Number(!b.q));
     for (const { q } of all.slice(room)) {
       if (!q) continue;
-      this.hub.expireQuestion(q.id, "yielded");
+      this.hub.expireQuestion(q.id, YIELDED);
       closed++;
     }
     return closed;
@@ -1624,6 +1635,8 @@ export function workdaysAgo(n: number, now = new Date()) {
 export const staleBefore = (now: Date) => workdaysAgo(STALE_WORKDAYS, now).getTime();
 const deferred = (q: Pick<Question, "notBefore">, now: Date) => Boolean(q.notBefore) && Date.parse(q.notBefore!) > now.getTime();
 const isProposalCard = (q: Pick<Question, "key">) => q.key.startsWith("proposal:");
+/** yieldProposals closes a card with this answer. */
+const YIELDED = "yielded";
 /** An unanswered proposal card gives up its slot after this many workdays (yieldProposals). */
 const PROPOSAL_YIELD_WORKDAYS = 2;
 /** A proposal card answered or yielded isn't asked again for this long. */

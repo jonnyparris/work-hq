@@ -70,15 +70,16 @@ test("a proposal's kill card has Send an agent; a typed 'do it' dispatches work,
     signals: { killDate: "2026-09-23" },
   });
   tick(at(23, 10));
-  // Its proposal card asks first and holds the kill card back; once it has yielded, the kill card asks.
+  // Its proposal card asks first and holds the kill card back; once it has yielded and the kill date has passed,
+  // the kill card asks.
   hub.expireQuestion(cardsFor(it.id).find((q) => q.key.startsWith("proposal:"))!.id, "yielded");
-  tick(at(23, 10, 5));
+  tick(at(24, 10));
   const q = killCard(it.id)!;
   expect(q.options.find((o) => o.id === "go")?.effect).toEqual({ type: "dispatch", action: "work" });
   await hub.note(q.id, "do it");
   expect(hub.store.liveJobs().map((j) => [j.itemId, j.name])).toEqual([[it.id, "work"]]);
   expect(hub.store.item(it.id)!.status).toBe("doing");
-  expect(hub.store.item(it.id)!.signals?.killDate).toBe("2026-09-24");
+  expect(hub.store.item(it.id)!.signals?.killDate).toBe("2026-09-25");
 });
 
 test("a dispatch whose build throws leaves the kill date alone", async () => {
@@ -170,6 +171,61 @@ test("an open proposal card holds back the kill card", () => {
   tick(at(24, 12));
   expect(killCard(it.id)?.key).toBe(`kill:${it.id}:2026-09-23`);
   expect(cardsFor(it.id)).toHaveLength(1);
+});
+
+// it_mwpmvgpsl2rc7: 11-19 proposal:it_mwe701x4nyu98 yielded at 23:51 and its kill card asked at 00:00, so a proposal
+// nobody had seen got a Kill it card instead.
+test("a proposal card that just yielded holds back the kill card until the kill date has passed", () => {
+  const it = proposal("2026-09-24");
+  tick(at(23, 10));
+  hub.expireQuestion(cardsFor(it.id)[0]!.id, "yielded");
+  tick(at(23, 10, 10)); // kill date tomorrow
+  expect(cardsFor(it.id)).toHaveLength(0);
+  tick(at(24, 10)); // kill date today
+  expect(cardsFor(it.id)).toHaveLength(0);
+  tick(at(25, 10)); // kill date passed: keep or kill now
+  expect(killCard(it.id)?.key).toBe(`kill:${it.id}:2026-09-24`);
+  expect(cardsFor(it.id)).toHaveLength(1);
+});
+
+test("newer proposals rank its card out: no kill card in that tick or the next ones before the kill date", () => {
+  const it = proposal("2026-09-24");
+  tick(at(23, 10));
+  expect(cardsFor(it.id).map((q) => q.key)).toEqual([`proposal:${it.id}`]);
+  for (const n of [1, 2]) hub.createItem({ title: `newer ${n}`, kind: "idea", status: "proposed", source: { type: "memory", label: "Proposals 2026-09-22 · High Priority", key: `memory:proposals:newer${n}` } });
+  tick(at(23, 10, 10)); // both newer ones ahead of it, one free slot: its card yields, and the kill loop runs after
+  expect(hub.store.lastAnswered(`proposal:${it.id}`)?.answer).toBe("yielded");
+  expect(cardsFor(it.id)).toHaveLength(0);
+  tick(at(24, 15));
+  expect(cardsFor(it.id)).toHaveLength(0);
+});
+
+test("a yielded proposal moved off proposed has been seen: its kill card asks", () => {
+  const it = proposal("2026-09-24");
+  tick(at(23, 10));
+  const card = cardsFor(it.id)[0];
+  expect(card).toBeDefined();
+  hub.expireQuestion(card?.id ?? "", "yielded");
+  hub.updateItem(it.id, { status: "waiting" }, { quiet: true });
+  tick(at(23, 10, 10));
+  expect(killCard(it.id)?.key).toBe(`kill:${it.id}:2026-09-24`);
+});
+
+test("an old yield, or a proposal card closed some other way, doesn't hold back the kill card", () => {
+  // Both proposal slots held by newer, higher proposals, so neither item gets its proposal card back.
+  for (const n of [1, 2]) {
+    const o = hub.createItem({ title: `newer ${n}`, kind: "idea", status: "proposed", source: { type: "memory", label: "Proposals 2026-09-22 · High Priority", key: `memory:proposals:newer${n}` } });
+    hub.ask({ kind: "dispatch", itemId: o.id, key: `proposal:${o.id}`, priority: 45, prompt: o.title, options: [] });
+  }
+  const close = (id: string, answer: string, when: Date) =>
+    hub.store.putQuestion({ id: `q_${id}`, kind: "dispatch", itemId: id, key: `proposal:${id}`, prompt: "x", options: [], priority: 45, status: "expired", answer, createdAt: when.toISOString(), answeredAt: when.toISOString() });
+  const old = proposal("2026-09-24");
+  close(old.id, "yielded", at(10, 10)); // 13 days ago: cooldown over
+  const other = hub.createItem({ title: "merged", kind: "idea", status: "proposed", source: { type: "memory", label: "Proposals 2026-09-20 · Medium Priority", key: "memory:proposals:other" }, signals: { killDate: "2026-09-24" } });
+  close(other.id, "answered elsewhere", at(23, 10)); // not a yield
+  tick(at(23, 10, 10));
+  expect(killCard(old.id)?.key).toBe(`kill:${old.id}:2026-09-24`);
+  expect(killCard(other.id)?.key).toBe(`kill:${other.id}:2026-09-24`);
 });
 
 test("an open kill card holds back the proposal card", () => {
