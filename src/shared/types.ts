@@ -401,6 +401,9 @@ export interface SyncState {
    *  with the latest message. `error` keeps only the last one and a success clears it, so this is what the usage
    *  digest counts. Newest 30 days (src/server/checks.ts recordFailure). */
   failures?: Record<string, Record<string, { n: number; last: string }>>;
+  /** checks only: error class of the latest failed run ("auth", "exit 1", …); cleared with `error` on success.
+   *  A gateway login coming back reruns checks whose class is "auth" (Checks.rerunAuthFailed). */
+  errorClass?: string;
 }
 
 /** The nightly reflection's coaching block: this week's signal and the one move to try next. */

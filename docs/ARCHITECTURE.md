@@ -40,7 +40,11 @@
   (a gateway behind Cloudflare Access, say). When that login lapses, headless pi can't open a browser,
   so every sweep would fail. Work HQ spots the "API key auth failed for provider …" error, asks once
   ("Log in now" runs `cloudflared access login <app>`, one tab), and pauses sweeps. It retries once
-  every 30 min until a run works again.
+  every 30 min until a run works again. When it's back (login renewed, or a run works), checks whose latest run
+  failed with class "auth" (`lastErrorClass`: `syncState.errorClass`, else the `failures` entry for that message, else the stored 200-char tail)
+  run at once, skipping only the retry wait; `after` and "ok today" still count (`Checks.rerunAuthFailed`, via
+  `Agents.onGatewayBack` → `Scheduler.gatewayBack`; nothing runs with sweeps or checks off, outside work hours, or
+  with a restart pending).
   A local job that needs another Access app (launchd scripts; first user: browser-run-growth) calls
   `whq access-login <app>` instead of a free-text `whq say`: one "Log in now" card per app per day
   (`access-login:<host>:<day>`, `Hub.accessLoginCard`), no triage job; `whq access-ok <app>` closes it.

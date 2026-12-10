@@ -1801,6 +1801,17 @@ export class Agents implements Dispatcher {
   // login lapses, a headless pi can't open a browser to renew it, so every sweep fails until someone
   // logs in. Ask once, offer the login, and stop burning sweeps meanwhile.
   private gateway: { down?: string; app?: string; lastTry?: number } = {};
+  /** Called once each time the gateway comes back (login renewed, or a run succeeds while it was down). The
+   *  scheduler hooks this to rerun checks that failed on auth meanwhile (Scheduler.gatewayBack). */
+  onGatewayBack?: () => void;
+
+  private gatewayBack() {
+    try {
+      this.onGatewayBack?.();
+    } catch (e) {
+      console.error("[gateway]", e instanceof Error ? e.message : String(e));
+    }
+  }
 
   /** True while the gateway login is known to be broken (sweeps hold off; one retry every 30 min). */
   gatewayBlocked(now = Date.now()) {
@@ -1819,6 +1830,7 @@ export class Agents implements Dispatcher {
         this.gateway = {};
         this.hub.toast("Model gateway is back. Sweeps resume.", "good");
         for (const q of this.hub.store.questions("open").filter((q) => q.key.startsWith("gateway-auth:"))) this.hub.expireQuestion(q.id, "gateway back");
+        this.gatewayBack();
       }
       return;
     }
@@ -1848,6 +1860,7 @@ export class Agents implements Dispatcher {
     this.hub.settleAccessLoginTodos(new URL(app).host, "Access login renewed");
     this.hub.toast("Logged in. Sweeps resume.", "good");
     void this.sweep("transcripts");
+    this.gatewayBack();
   }
 
   /**

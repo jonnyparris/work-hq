@@ -101,6 +101,22 @@ export function checkDue(state: { lastOkAt?: string; lastRunAt?: string }, now =
   return !state.lastRunAt || now.getTime() - Date.parse(state.lastRunAt) > 60 * 60_000;
 }
 
+/**
+ * Class of the latest failure: `errorClass`, or for state written before it existed, the class whose stored latest
+ * message is this `error` (recordFailure keeps the same redacted text), else classing the stored text itself (state
+ * from before `failures` existed; it only sees the 200-char tail).
+ */
+export function lastErrorClass(s: SyncState): string {
+  if (s.errorClass) return s.errorClass;
+  if (!s.error) return "";
+  const err = s.error.slice(0, 300);
+  for (const day of Object.keys(s.failures ?? {}).sort().reverse()) {
+    const hit = Object.entries(s.failures![day]!).find(([, v]) => v.last === err);
+    if (hit) return hit[0];
+  }
+  return failureClass(null, s.error.startsWith("timed out"), s.error);
+}
+
 export class Checks {
   private running = new Set<string>();
 
@@ -110,6 +126,22 @@ export class Checks {
   async runDue(now = new Date()) {
     for (const c of config.checks) {
       if (checkDue(this.hub.store.syncState(syncName(c)), now, c.after, c.everyMin)) await this.run(c);
+    }
+  }
+
+  /**
+   * The model gateway login just came back: run now every check whose latest run failed with an auth error and is
+   * otherwise due, without waiting out the hourly retry. 12-10: approvals, escalation-triage and jira-mentions
+   * failed at 10:46 on the model gateway token, the gateway was back at 11:17, and they waited until 11:47.
+   * The retry wait (an hour, or `everyMin`) is skipped; `after` and "already ok today" still hold. One check throwing
+   * doesn't stop the rest.
+   */
+  async rerunAuthFailed(now = new Date()) {
+    for (const c of config.checks) {
+      const s = this.hub.store.syncState(syncName(c));
+      if (!s.error || lastErrorClass(s) !== "auth") continue;
+      if (!checkDue({ ...s, lastRunAt: undefined }, now, c.after, c.everyMin)) continue;
+      await this.run(c).catch((e) => console.error(`[check ${c.name}] gateway-back rerun threw:`, redact(e instanceof Error ? e.message : String(e)).slice(0, 300)));
     }
   }
 
@@ -129,7 +161,7 @@ export class Checks {
     const fail = (cls: string, raw: string) => {
       const error = redact(raw);
       const s = this.hub.store.syncState(name);
-      this.hub.putSync({ ...s, error, failures: recordFailure(s.failures, cls, error) });
+      this.hub.putSync({ ...s, error, errorClass: cls, failures: recordFailure(s.failures, cls, error) });
       console.error(`[check ${c.name}]`, error);
     };
     try {
@@ -152,7 +184,7 @@ export class Checks {
       for (const it of staleCheckItems(this.hub.store.items(), c.name, { items })) {
         this.hub.setStatus(it.id, "done", `${c.name} no longer reports it`, "agent", false, { checkClosed: nowIso() });
       }
-      this.hub.putSync({ ...this.hub.store.syncState(name), lastOkAt: nowIso(), error: undefined, cursor: `${items.length} open` });
+      this.hub.putSync({ ...this.hub.store.syncState(name), lastOkAt: nowIso(), error: undefined, errorClass: undefined, cursor: `${items.length} open` });
       // Interval checks re-report the same items every few minutes: toast only what's new.
       const fresh = c.everyMin ? items.filter((i) => !wasOpen.has(i.source.key!)).length : items.length;
       if (fresh) this.hub.toast(`${c.name}: ${fresh} ${c.everyMin ? "new " : ""}to look at`, "warn");

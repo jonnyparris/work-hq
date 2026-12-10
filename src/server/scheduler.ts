@@ -32,7 +32,16 @@ export class Scheduler {
     private agents: Agents,
     private memory: MemorySync,
     private checks?: Checks,
-  ) {}
+  ) {
+    agents.onGatewayBack = () => this.gatewayBack();
+  }
+
+  /** Gateway login is back: rerun checks that failed on auth now, if sweeps, work hours, a pending restart and the
+   *  checks switch allow it. The post-wake grace doesn't apply: recovery follows a run or a tap, not a DarkWake tick. */
+  gatewayBack() {
+    if (!this.checks || !config.sweeps.enabled || !this.inWorkHours() || this.held() || !sweepOn("checks")) return;
+    void this.checks.rerunAuthFailed().catch((e) => console.error("[checks]", e instanceof Error ? e.message : String(e)));
+  }
 
   start() {
     const safe = (name: string, fn: () => unknown) => async () => {
