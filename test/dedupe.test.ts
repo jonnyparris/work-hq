@@ -22,6 +22,8 @@ describe("sameWork", () => {
     ['Blog "Give your agents their own chat room": re-committed by you 10-27 09:58', 'Blog "Give your agents their own chat room": final kill 2026-11-11'],
     ["Apéro sign-up for the Acme team", "Apero sign-up for the Acme team 11-20"],
     ["PAY-1899 (fed entitlements): Action Needed on you, day 8", "PAY-1899 (fed entitlements): Action Needed on you since 10-28 (day 11), 10th file"],
+    // Same MR named, one title also names the ticket: still the same work.
+    ["Review !1234: Acme dashboard empty state fix", "PAY-1899 review !1234: Acme dashboard empty state fix"],
   ];
   const different: Array<[string, string]> = [
     ["Sam mentioned you on PAY-1741: answer, hand to the owner, or ignore", "Kai mentioned you on SEC-130437: answer, hand to the owner, or ignore"],
@@ -40,6 +42,16 @@ describe("sameWork", () => {
     ["Check room 4 Acme", "Check room 12 Acme"],
     ["Deploy Acme on port 80", "Deploy Acme on port 81"],
     ["Review !1234: Acme dashboard empty state", "Review !1235: Acme dashboard empty state"],
+    // One ticket can have many MRs: different MR/PR numbers win over a shared ticket key.
+    ["ETI-1110: draft MR cdnjs-bot-dashboard!18", "ETI-1110: draft MR cdnjs-bot!286"],
+    ["ETI-1110 review #18 Acme billing export", "ETI-1110 review #286 Acme billing export"],
+    ["PAY-1899: review !18 and #7 Acme dashboard empty state", "PAY-1899: review !19 and #7 Acme dashboard empty state"],
+    // A shared `#NN` (step number) doesn't join different tickets.
+    ["PAY-1899: Step #2 Acme billing export retry", "PAY-1900: Step #2 Acme billing export retry"],
+    ["PAY-1899: Step #2 Acme billing export retry", "PAY-1899: Step #3 Acme billing export retry"],
+    // Partial overlap or a superset still differs: the extra MR or ticket may be separate work.
+    ["ETI-1110 review !286 Acme billing export", "ETI-1110 review !290 and !286 Acme billing export"],
+    ["PAY-1899 / PAY-1900 Acme billing export retry", "PAY-1899 / PAY-1901 Acme billing export retry"],
     // Ticket keys still separate otherwise-identical titles.
     ["PAY-1899 (fed entitlements): Action Needed on you, day 8", "PAY-1900 (fed entitlements): Action Needed on you, day 8"],
   ];

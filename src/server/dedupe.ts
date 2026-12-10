@@ -49,15 +49,30 @@ function numbers(title: string) {
 
 const sameSet = (a: Set<string>, b: Set<string>) => a.size === b.size && [...a].every((x) => b.has(x));
 
-/** Ticket keys, MR and PR numbers. Two titles naming different ones are different work. */
-function refs(title: string): Set<string> {
-  return new Set(title.match(/\b[A-Z][A-Z0-9]+-\d+\b|![0-9]+|#[0-9]+/g) ?? []);
+/**
+ * Ticket keys, and MR/PR numbers (`!NN`, `#NN`, compared literally), kept apart: one ticket often has many MRs.
+ * A `#NN` that is a step or item number also splits titles: asking twice beats hiding work.
+ */
+function refs(title: string) {
+  return {
+    tickets: new Set(title.match(/\b[A-Z][A-Z0-9]+-\d+\b/g) ?? []),
+    changes: new Set(title.match(/[!#][0-9]+/g) ?? []),
+  };
 }
+
+const disjoint = (a: Set<string>, b: Set<string>) => a.size > 0 && b.size > 0 && ![...a].some((x) => b.has(x));
+/** Both name some, not the same ones. A superset differs too: "!286" vs "!286 and !290" may be new work. */
+const differ = (a: Set<string>, b: Set<string>) => a.size > 0 && b.size > 0 && !sameSet(a, b);
 
 export function sameWork(a: string, b: string): boolean {
   const ra = refs(a);
   const rb = refs(b);
-  if (ra.size && rb.size && ![...ra].some((r) => rb.has(r))) return false;
+  // Different MR/PR numbers are different work even under one ticket key (ETI-1110 has 16 MRs).
+  if (differ(ra.changes, rb.changes)) return false;
+  // Different ticket keys are different work, even if both titles share a `#NN` ("Step #2").
+  if (differ(ra.tickets, rb.tickets)) return false;
+  // Both name refs but share none (a ticket vs an MR): different work.
+  if (disjoint(new Set([...ra.tickets, ...ra.changes]), new Set([...rb.tickets, ...rb.changes]))) return false;
   // Different ids, amounts or years ("invoice 1042" vs "invoice 2231") are different work, like different tickets.
   const na = numbers(a);
   const nb = numbers(b);
