@@ -876,7 +876,8 @@ export class Hub {
       }
       case "closePicks": {
         // The stale card: close the ticked cards (or all of them). Ticks only: a typed note can't be trusted to
-        // say which of several old cards to close, so it keeps the card and asks for ticks.
+        // say which of several old cards to close, so it keeps the card and asks for ticks. A due card closed here
+        // ends its slot: the due loop reads CLOSED_STALE and doesn't ask that slot again.
         const listed = q?.picks ?? [];
         const ticked = Array.isArray(ctx.picks) ? ctx.picks.filter((id) => listed.some((p) => p.id === id)) : [];
         const ids = effect.all ? (note?.trim() ? [] : listed.map((p) => p.id)) : ticked;
@@ -889,7 +890,7 @@ export class Hub {
         const closed: string[] = [];
         for (const id of ids) {
           if (this.store.question(id)?.status !== "open") continue; // answered or closed elsewhere since
-          this.expireQuestion(id, "closed as stale");
+          this.expireQuestion(id, CLOSED_STALE);
           closed.push(label.get(id) ?? id);
         }
         if (closed.length && q && !itemId) answerLine();
@@ -2215,6 +2216,9 @@ export function isHolidayBlock(e: Pick<CalendarEvent, "title" | "start" | "end" 
   const day = new Date(s);
   return s <= new Date(day).setHours(OFF_DAY_FROM[0], OFF_DAY_FROM[1], 0, 0) && end >= new Date(day).setHours(OFF_DAY_TO[0], OFF_DAY_TO[1], 0, 0);
 }
+
+/** A card closed from the stale card. The due loop reads it: that slot's "It's time" isn't asked again. */
+export const CLOSED_STALE = "closed as stale";
 
 /** An away block's time: YYYY-MM-DD is local midnight (Date.parse would read it as UTC); anything else is ISO. NaN if neither. */
 export function awayMs(s: string) {

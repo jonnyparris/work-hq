@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { Store } from "../src/server/db.ts";
 import { Hub } from "../src/server/hub.ts";
-import { isOwner, Prompter, workMsBetween } from "../src/server/prompter.ts";
+import { isOwner, Prompter, staleCard, workMsBetween } from "../src/server/prompter.ts";
 import { config } from "../src/server/config.ts";
 import { type MrInfo, MrStates, parseMrRef } from "../src/server/mr-state.ts";
 import { optionFor } from "../src/shared/batch.ts";
@@ -1411,6 +1411,51 @@ describe("due cards while an agent works the item", () => {
     hub.ask({ kind: "open", itemId: it.id, key: "agent:abc", prompt: "Phase 1 isn't started. Which route?", options: [], priority: 80 });
     p.tick(new Date());
     expect(dueCards(it.id)).toHaveLength(0);
+  });
+
+  // 11-20: the Korinne "It's time" card closed as stale at 07:37:45 came back on the same key at 07:52:51 (cooldown).
+  describe("closed as stale", () => {
+    afterEach(() => setSystemTime());
+    const tick = (d: Date) => (setSystemTime(d), p.tick(d));
+    const closeAsStale = async (cardId: string) => {
+      const card = hub.store.question(cardId)!;
+      const s = hub.ask({ ...staleCard([card]), key: "stale" })!;
+      await hub.answer(s.id, "close", undefined, { picks: [cardId] });
+      expect(hub.store.question(cardId)).toMatchObject({ status: "expired", answer: "closed as stale" });
+    };
+
+    test("a due card closed as stale stays closed for that slot", async () => {
+      const t0 = new Date();
+      const it = due("reply to Korinne");
+      tick(t0);
+      expect(dueCards(it.id)).toHaveLength(1);
+      await closeAsStale(dueCards(it.id)[0]!.id);
+      tick(new Date(t0.getTime() + 16 * 60_000));
+      tick(new Date(t0.getTime() + 3 * 3600_000));
+      expect(dueCards(it.id)).toHaveLength(0);
+      expect(hub.store.item(it.id)!.status).toBe("scheduled");
+    });
+
+    test("rescheduled to a new slot: asks again when that slot is due", async () => {
+      const t0 = new Date();
+      const it = due("reply to Korinne");
+      tick(t0);
+      await closeAsStale(dueCards(it.id)[0]!.id);
+      hub.updateItem(it.id, { scheduledFor: new Date(t0.getTime() + 60 * 60_000).toISOString() });
+      tick(new Date(t0.getTime() + 30 * 60_000));
+      expect(dueCards(it.id)).toHaveLength(0);
+      tick(new Date(t0.getTime() + 61 * 60_000));
+      expect(dueCards(it.id)).toHaveLength(1);
+    });
+
+    test("a due card closed for another reason still re-asks after the cooldown", () => {
+      const t0 = new Date();
+      const it = due("other close");
+      tick(t0);
+      hub.expireQuestion(dueCards(it.id)[0]!.id, "expired");
+      tick(new Date(t0.getTime() + 16 * 60_000));
+      expect(dueCards(it.id)).toHaveLength(1);
+    });
   });
 
   test("job done, nothing open, cooldown over: asks again — the promise is still due", () => {

@@ -9,7 +9,7 @@ import { setsStatus } from "../shared/batch.ts";
 import { isWorkday, nextMonday, nextWorkMorningSlot, workStart } from "../shared/workday.ts";
 import { REVIEW_HOLD_MIN, reviewable } from "../shared/meetings.ts";
 import { isOpen } from "./dedupe.ts";
-import { awayMs, type Hub } from "./hub.ts";
+import { awayMs, CLOSED_STALE, type Hub } from "./hub.ts";
 import { localDate } from "./memory-sync.ts";
 import { type JiraDone, JiraStates } from "./jira-state.ts";
 import { type MrRef, MrStates, mrRefs } from "./mr-state.ts";
@@ -319,14 +319,26 @@ export class Prompter {
     // It spends steps (firedAt): re-read so the merged card below stops holding them back this tick.
     if (this.nextStepCards(items, busy)) items = store.items();
 
-    // 1. Scheduled items that are due. Always ask — these are promises. Not while you're out of office: the card waits
+    // 1. Scheduled items that are due. Always ask — these are promises — unless you closed the slot's card as stale. Not while you're out of office: the card waits
     // (dueHoldUntil). 11-13: three "It's time" cards on an all-day OOO.
     const holds = this.dueHolds(now);
     const held = new Set<string>();
+    const closedSlots = new Set<string>();
     const dueKeys = new Set<string>();
     for (const it of items) {
       if (it.status !== "scheduled" || !it.scheduledFor || Date.parse(it.scheduledFor) > now.getTime()) continue;
       const dueKey = `due:${it.id}:${it.scheduledFor}`;
+      // You closed this slot's card from the stale card: the slot is over. No "It's time" again, and no separate kill
+      // card if the card you closed carried "Kill it". A different slot is a new key and asks. 11-20: the 15-min cooldown
+      // brought the Korinne card back on the same key a quarter of an hour after you closed it.
+      // Not added to dueKeys, so its away-hold goes too.
+      const last = store.lastAnswered(dueKey);
+      if (last?.answer === CLOSED_STALE) {
+        // Only a card that carried "Kill it" for the item's current kill date answered it: one closed before the kill
+        // window, or a kill date moved since, lets the kill card ask.
+        if (it.signals?.killDate && dueKills(last) && carriedKill(last) === it.signals.killDate) closedSlots.add(it.id);
+        continue;
+      }
       dueKeys.add(dueKey);
       const hold = dueHoldFor(holds.blocks, it.scheduledFor, now);
       const saved = holds.list[dueKey];
@@ -361,7 +373,7 @@ export class Prompter {
           prompt: `It's time: ${it.title}`,
           context: it.when ? `You said ${it.when}.` : undefined,
           // A kill date that's due rides on this card ("Kill it"): one card at the slot, not two (askKill skips it).
-          options: [...dueOptions(act, this.pushesToday(it.id, now), now), ...(killDays(it, now) !== undefined ? [KILL_OPT] : [])],
+          options: [...dueOptions(act, this.pushesToday(it.id, now), now), ...(killDays(it, now) !== undefined ? [killOpt(it.signals?.killDate)] : [])],
           // "Scheduled for…" resolves async; don't re-ask this slot while the new time is landing.
           cooldownMin: 15,
         },
@@ -559,8 +571,8 @@ export class Prompter {
       const days = killDays(it, now);
       if (days === undefined) continue;
       // An agent is on it: its report answers keep-or-kill. Held by an out-of-office block: the due card carries
-      // "Kill it" when it asks.
-      if (busy.has(it.id) || held.has(it.id)) continue;
+      // "Kill it" when it asks. Its slot's due card, carrying "Kill it", closed as stale: this asks nothing.
+      if (busy.has(it.id) || held.has(it.id) || closedSlots.has(it.id)) continue;
       // One decision, one card. An open proposal card already asks do-or-reject (11-05 it_mw470qfbthyrj got both in one
       // tick); an open It's time card carries "Kill it" (syncDueKills).
       if (openKeys.has(`proposal:${it.id}`) || (it.scheduledFor && openKeys.has(`due:${it.id}:${it.scheduledFor}`))) continue;
@@ -1268,7 +1280,7 @@ export class Prompter {
    * An open It's time card carries "Kill it" while the item's kill date is due (not added while an agent is on the
    * item; one already there stays; no change while a typed note on it is being read), and stands in for the kill card
    * then: a due card asked before the date gets it, one whose date moved later (a keep, a memory re-import) loses it,
-   * and an open kill card beside it closes once it has the button. 11-11..11-18 it_mvryad2y4u8nl had its due and kill cards open side by side.
+   * and an open kill card beside it closes once it has the button. A kill date moved inside the window re-stamps it (killOpt). 11-11..11-18 it_mvryad2y4u8nl had its due and kill cards open side by side.
    * Returns how many kill cards it closed.
    */
   private syncDueKills(items: Item[], busy: Set<string | undefined>, now: Date) {
@@ -1280,9 +1292,12 @@ export class Prompter {
       // An agent on it answers keep-or-kill in its report: don't add the button meanwhile (one already there stays).
       const due = killDays(it, now) !== undefined && (dueKills(q) || !busy.has(it.id));
       // A typed note being read picks from these buttons: leave them until the next tick.
-      if (due !== dueKills(q) && !this.hub.isReading(q.id)) {
+      // A kill date moved inside the window re-stamps the button, so a stale close knows which date it answered.
+      const restamp = due && dueKills(q) && carriedKill(q) !== it.signals?.killDate;
+      if ((due !== dueKills(q) || restamp) && !this.hub.isReading(q.id)) {
         // Same place the slot's own card puts it: last.
-        q.options = due ? [...q.options, KILL_OPT] : q.options.filter((o) => o.id !== KILL_OPT.id);
+        const rest = q.options.filter((o) => o.id !== KILL_OPT.id);
+        q.options = due ? [...rest, killOpt(it.signals?.killDate)] : rest;
         this.hub.reviseOptions(q.id, q.options);
       }
       // Only once it carries the button and shows: a due card parked for later (an out-of-office hold) would hide the
@@ -1757,6 +1772,16 @@ function opt(id: string, label: string, effect: QuestionOption["effect"], tone?:
 
 /** The due card's "Kill it" when the item's kill date is due (killDays). */
 const KILL_OPT = opt("kill", "Kill it", { type: "status", status: "dropped", note: "killed at kill date" }, "danger");
+
+/** The due card's "Kill it", stamped with the kill date it answers (carriedKill reads it back). */
+const killOpt = (date: string | undefined): QuestionOption =>
+  date ? opt("kill", "Kill it", { type: "status", status: "dropped", note: `killed at kill date ${date}` }, "danger") : KILL_OPT;
+
+/** The kill date a due card's "Kill it" was stamped with; undefined for an unstamped (older) button. */
+function carriedKill(q: Pick<Question, "options">): string | undefined {
+  const e = q.options.find((o) => o.id === KILL_OPT.id)?.effect;
+  return e?.type === "status" ? /^killed at kill date (\d{4}-\d{2}-\d{2})$/.exec(e.note ?? "")?.[1] : undefined;
+}
 
 /**
  * Days left to the end of the kill date when keep-or-kill should be asked, else undefined. Two days ahead for the

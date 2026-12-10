@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { config } from "../src/server/config.ts";
 import { Store } from "../src/server/db.ts";
 import { Hub } from "../src/server/hub.ts";
@@ -440,6 +440,103 @@ describe("stale cards", () => {
     // Cooldown: the leftover card doesn't come straight back.
     p.tick(now);
     expect(staleCard()).toBeUndefined();
+  });
+
+  // A due card closed here ends its slot: the 15-min due cooldown brought one back on the same key (11-20).
+  test("Close all with an It's time card on it: that slot asks nothing again, no kill card either", async () => {
+    const tick = (d: Date) => (setSystemTime(d), p.tick(d));
+    try {
+      const it = hub.createItem({ title: "reply to Korinne", status: "scheduled", scheduledFor: new Date(2026, 8, 17, 9, 30).toISOString(), signals: { killDate: "2026-09-17" } });
+      const due = () => openKeys(`due:${it.id}:`);
+      tick(new Date(2026, 8, 17, 10, 0));
+      expect(due()).toHaveLength(1);
+      expect(due()[0]!.options.some((o) => o.id === "kill")).toBe(true);
+      tick(now);
+      const s = staleCard()!;
+      expect(s.picks!.map((x) => x.id)).toContain(due()[0]!.id);
+      const id = due()[0]!.id;
+      await hub.answer(s.id, "all");
+      expect(hub.store.question(id)).toMatchObject({ status: "expired", answer: "closed as stale" });
+      for (const min of [16, 60, 25 * 60]) tick(new Date(now.getTime() + min * 60_000));
+      expect(due()).toHaveLength(0);
+      expect(openKeys(`kill:${it.id}:`)).toHaveLength(0);
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  // The closed card answered kill date 09-17 only: a later kill date set afterwards gets its own card.
+  test("Close all on an It's time card with Kill it, then the kill date moves later: the new date asks", async () => {
+    const tick = (d: Date) => (setSystemTime(d), p.tick(d));
+    try {
+      const it = hub.createItem({ title: "reply to Korinne", status: "scheduled", scheduledFor: new Date(2026, 8, 17, 9, 30).toISOString(), signals: { killDate: "2026-09-17" } });
+      tick(new Date(2026, 8, 17, 10, 0));
+      expect(openKeys(`due:${it.id}:`)[0]?.options.some((o) => o.id === "kill")).toBe(true);
+      tick(now);
+      await hub.answer(staleCard()?.id ?? "", "all");
+      hub.updateItem(it.id, { signals: { killDate: "2026-10-09" } });
+      tick(new Date(2026, 9, 7, 10, 0));
+      expect(openKeys(`due:${it.id}:`)).toHaveLength(0);
+      expect(openKeys(`kill:${it.id}:2026-10-09`)).toHaveLength(0); // outside the window yet
+      tick(new Date(2026, 9, 8, 10, 0));
+      expect(openKeys(`kill:${it.id}:2026-10-09`)).toHaveLength(1);
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  // Moved to a date already inside its window at the close: the closed card still answered only 09-17.
+  test("Close all on an It's time card with Kill it, then the kill date moves to the next day: the new date asks", async () => {
+    const tick = (d: Date) => (setSystemTime(d), p.tick(d));
+    try {
+      const it = hub.createItem({ title: "reply to Korinne", status: "scheduled", scheduledFor: new Date(2026, 8, 17, 9, 30).toISOString(), signals: { killDate: "2026-09-17" } });
+      tick(new Date(2026, 8, 17, 10, 0));
+      tick(now);
+      await hub.answer(staleCard()?.id ?? "", "all");
+      hub.updateItem(it.id, { signals: { killDate: "2026-09-24" } });
+      tick(new Date(2026, 8, 23, 15, 30));
+      expect(openKeys(`due:${it.id}:`)).toHaveLength(0);
+      expect(openKeys(`kill:${it.id}:2026-09-24`)).toHaveLength(1);
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("a due card's Kill it is stamped with its kill date and re-stamped when the date moves", () => {
+    const tick = (d: Date) => (setSystemTime(d), p.tick(d));
+    try {
+      const it = hub.createItem({ title: "stamp", status: "scheduled", scheduledFor: new Date(2026, 8, 17, 9, 30).toISOString(), signals: { killDate: "2026-09-17" } });
+      const kill = () => openKeys(`due:${it.id}:`)[0]?.options.find((o) => o.id === "kill")?.effect;
+      tick(new Date(2026, 8, 17, 10, 0));
+      expect(kill()).toMatchObject({ note: "killed at kill date 2026-09-17" });
+      hub.updateItem(it.id, { signals: { killDate: "2026-09-18" } });
+      tick(new Date(2026, 8, 17, 10, 1));
+      expect(kill()).toMatchObject({ note: "killed at kill date 2026-09-18" });
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  // The closed card asked before the kill window, so it carried no "Kill it": the kill date still gets its card.
+  test("Close all on an It's time card without Kill it: a later kill date still asks", async () => {
+    const tick = (d: Date) => (setSystemTime(d), p.tick(d));
+    try {
+      const it = hub.createItem({ title: "reply to Korinne", status: "scheduled", scheduledFor: new Date(2026, 8, 17, 9, 30).toISOString(), signals: { killDate: "2026-09-30" } });
+      const due = () => openKeys(`due:${it.id}:`);
+      tick(new Date(2026, 8, 17, 10, 0));
+      expect(due()).toHaveLength(1);
+      expect(due()[0]?.options.some((o) => o.id === "kill")).toBe(false);
+      tick(now);
+      await hub.answer(staleCard()?.id ?? "", "all");
+      tick(new Date(2026, 8, 24, 10, 0));
+      expect(due()).toHaveLength(0);
+      expect(openKeys(`kill:${it.id}:`)).toHaveLength(0); // outside the kill window yet
+      tick(new Date(2026, 8, 29, 10, 0));
+      expect(due()).toHaveLength(0);
+      expect(openKeys(`kill:${it.id}:2026-09-30`)).toHaveLength(1);
+    } finally {
+      setSystemTime();
+    }
   });
 
   test("Close ticked with nothing ticked keeps the card; Close all with a note closes nothing", async () => {
