@@ -311,11 +311,14 @@ export class Prompter {
     const workday = isWorkday(now);
     const today = localDate(now);
     const away = this.hub.awayAt(now);
-    // "Agent waiting" cards (5c) have their own slots too (CAP.blocked): they neither need nor spend the budget.
-    let budget = CAP.total - open.filter((q) => !deferred(q, now) && !isProposalCard(q) && !isStale(q, old) && !q.key.startsWith("blocked:")).length;
     // Before the fold: a day rollover hands yesterday's unanswered meetings to the morning card.
     const pending = this.unrecordedMeetings(now, stale);
     this.foldReviews(stale, now);
+    // Both close review cards (yesterday's end-of-day card, earlier morning cards): the stale card and the budget
+    // count only what's still open.
+    open = this.open = store.questions("open");
+    // "Agent waiting" cards (5c) have their own slots too (CAP.blocked): they neither need nor spend the budget.
+    let budget = CAP.total - open.filter((q) => !deferred(q, now) && !isProposalCard(q) && !isStale(q, old) && !q.key.startsWith("blocked:")).length;
     if (this.foldStale(open, old, now, workday && hour >= dayStart && hour < dayEnd && !away)) budget--;
     // Proposed items nobody touched in two weeks: one card to retire or keep them (stale-proposals.ts). 11-06: 122 on
     // Proposed, 87 over two weeks old, and no rule ever aged one out. Its own slot, like the stale card.
@@ -1111,16 +1114,30 @@ export class Prompter {
   /**
    * Fold "X just ended" cards from earlier days into one card. Nine in ten of these got "Nothing new"
    * in a bulk clear the next morning (10-15), but a few caught real commitments — so keep one question
-   * with the titles and the typed-input path, instead of one tap per meeting.
+   * with the titles and the typed-input path, instead of one tap per meeting. An earlier day's morning card still
+   * open joins it ("Earlier meetings (n)"), so unanswered days never stack up as one card each.
    */
   private foldReviews(stale: StaleMeeting[], now: Date) {
-    if (!stale.length) return;
     const today = localDate(now);
     const key = `${REVIEWS_PREFIX}${today}`;
+    // Earlier days' morning cards still open go onto today's: one card, not one per unanswered day (12-02..12-05 sat
+    // open side by side until a bulk "Nothing new" on 12-07). Not the end-of-day cards (reviews:eod:, unrecordedMeetings
+    // hands those over), not a snoozed card or one being read, not one whose list is unreadable.
+    const earlier = this.hub.store
+      .questions("open")
+      .filter((q) => q.kind === "review" && EARLIER_REVIEWS.test(q.key) && q.key < key && !deferred(q, now) && !this.hub.isReading(q.id))
+      .map((q) => ({ q, meetings: readMeetings(this.hub, q.key) }))
+      .filter((c): c is { q: Question; meetings: StaleMeeting[] } => Boolean(c.meetings));
     const prev = this.hub.store.openQuestionByKey(key);
-    const seen = (prev && readMeetings(this.hub, key)) || [];
+    const own = prev && readMeetings(this.hub, key);
+    // Today's card is being read, or its list is unreadable: merge nothing into it this tick (the earlier cards stay).
+    if (prev && (!own || this.hub.isReading(prev.id))) earlier.length = 0;
     // A sweep already read its notes (after the day rolled over, before this tick): nothing to ask about it.
     const fresh = stale.filter((m) => !m.start || !this.hub.wasScanned({ title: m.title, start: m.start }));
+    // Nothing new and nothing to merge: no earlier card, or one earlier card and no card today (it is the one card).
+    if (!fresh.length && earlier.length < (prev ? 1 : 2)) return;
+    const seen = [...(own || []), ...earlier.flatMap((c) => c.meetings)];
+    for (const c of earlier) this.hub.expireQuestion(c.q.id, "folded into today's card");
     // Chronological, not the order the open questions came back in (ORDER BY updated ties within a ms).
     const meetings = [...seen, ...fresh]
       .filter((m, i, all) => all.findIndex((x) => x.title === m.title && x.day === m.day) === i)
@@ -1521,6 +1538,8 @@ export function prepCard(picks: QuestionPick[]) {
 
 /** The end-of-day card's key (and its meeting list's kv key). REVIEWS_PREFIX, so scans prune it and notes carry the list. */
 export const eodKey = (day: string) => `${REVIEWS_PREFIX}eod:${day}`;
+/** A morning card's key, reviews:<day> (not reviews:eod:<day>). */
+const EARLIER_REVIEWS = new RegExp(`^${REVIEWS_PREFIX}\\d{4}-\\d{2}-\\d{2}$`);
 const sameMeeting = (a: StaleMeeting, b: StaleMeeting) => a.title === b.title && a.day === b.day && (a.start ?? "") === (b.start ?? "");
 
 function readUnrecorded(hub: Hub): { day: string; meetings: StaleMeeting[] } | undefined {

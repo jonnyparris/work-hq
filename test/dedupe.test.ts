@@ -273,7 +273,11 @@ describe("meeting cards vs transcript scans", () => {
     hub.markReviewed("s2", eve(17, 55));
     expect(card()?.context).toBe("- Sync planning");
     p.tick(new Date(2026, 8, 24, 7));
-    expect(hub.store.questions("open").filter((q) => q.kind === "review" && q.key.startsWith("reviews:2026-09-24")).map((q) => q.context)).toEqual(["- Sync planning"]);
+    // Yesterday's morning card, still open, folds in with it (it_mwxeltvtw9l30): one card, not one per day.
+    expect(hub.store.questions("open").filter((q) => q.kind === "review").map((q) => [q.key, q.context])).toEqual([
+      ["reviews:2026-09-24", "- 09-22 · Sync\n- 09-22 · Other\n- 09-23 · Sync planning"],
+    ]);
+    expect(hub.store.question("morning")).toMatchObject({ status: "expired", answer: "folded into today's card" });
   });
 
   test("items' meeting labels count as scanned", () => {

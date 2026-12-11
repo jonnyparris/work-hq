@@ -693,6 +693,75 @@ describe("meeting-ended cards from earlier days", () => {
     expect(hub.store.questions("open").filter((q) => q.kind === "review")).toHaveLength(1);
   });
 
+  // it_mwxeltvtw9l30: 12-02..12-05 each kept its own open morning card until a bulk "Nothing new" on 12-07.
+  test("two days with no answer: one open card, Earlier meetings (n)", () => {
+    const fri = (h: number) => new Date(2026, 8, 25, h);
+    const reviews = () => hub.store.questions("open").filter((q) => q.kind === "review");
+    hub.setEvents([ev("a", "Design sync", 9)], "2026-09-23");
+    p.tick(at(17, 40));
+    p.tick(thu(7)); // reviews:2026-09-24 for Wednesday's meeting, left unanswered
+    const wed = reviews()[0]!;
+    expect(wed.key).toBe("reviews:2026-09-24");
+    hub.setEvents([ev("b", "Ops review", 14, 24)], "2026-09-24");
+    p.tick(thu(17, 40));
+    p.tick(fri(7));
+    expect(reviews().map((q) => [q.key, q.prompt, q.context])).toEqual([
+      ["reviews:2026-09-25", "Earlier meetings (2): anything you committed to?", "- 09-23 · Design sync\n- 09-24 · Ops review"],
+    ]);
+    expect(hub.store.question(wed.id)).toMatchObject({ status: "expired", answer: "folded into today's card" });
+    expect(JSON.parse(hub.store.kv("reviews:2026-09-25")!).map((m: any) => m.title)).toEqual(["Design sync", "Ops review"]);
+    p.tick(fri(10));
+    expect(reviews()).toHaveLength(1);
+  });
+
+  test("earlier cards already open side by side fold even with nothing new; a snoozed one and an end-of-day one stay", () => {
+    const card = (key: string, day: string, title: string, extra: Record<string, unknown> = {}) => {
+      hub.store.putQuestion({ id: `q-${key}`, kind: "review", key, prompt: "x", options: [], priority: 70, status: "open", createdAt: `${day}T07:00:00.000Z`, ...extra });
+      hub.store.setKv(key, JSON.stringify([{ title, day, start: `${day}T10:00:00.000Z` }]));
+    };
+    card("reviews:2026-09-21", "2026-09-18", "Mon sync");
+    card("reviews:2026-09-22", "2026-09-21", "Tue sync");
+    card("reviews:2026-09-23", "2026-09-22", "Snoozed sync", { notBefore: thu(9).toISOString() });
+    card("reviews:eod:2026-09-24", "2026-09-24", "Today's sync");
+    p.tick(thu(7));
+    const open = hub.store.questions("open").filter((q) => q.kind === "review");
+    expect(open.map((q) => q.key).sort()).toEqual(["reviews:2026-09-23", "reviews:2026-09-24", "reviews:eod:2026-09-24"]);
+    expect(open.find((q) => q.key === "reviews:2026-09-24")!.context).toBe("- 09-18 · Mon sync\n- 09-21 · Tue sync");
+    expect(hub.store.question("q-reviews:2026-09-21")).toMatchObject({ status: "expired", answer: "folded into today's card" });
+    // The snoozed one wakes while today's card is open: it folds in on the next tick.
+    p.tick(thu(9, 5));
+    const after = hub.store.questions("open").filter((q) => q.kind === "review");
+    expect(after.map((q) => q.key).sort()).toEqual(["reviews:2026-09-24", "reviews:eod:2026-09-24"]);
+    expect(after.find((q) => q.key === "reviews:2026-09-24")!.context).toBe("- 09-18 · Mon sync\n- 09-21 · Tue sync\n- 09-22 · Snoozed sync");
+    // Folded on a tick inside work hours, cards over STALE_WORKDAYS old: the same tick's stale card doesn't list them.
+    const h3 = new Hub(new Store(":memory:"));
+    for (const [key, day] of [["reviews:2026-09-17", "2026-09-16"], ["reviews:2026-09-18", "2026-09-17"]] as const) {
+      h3.store.putQuestion({ id: key, kind: "review", key, prompt: "x", options: [], priority: 70, status: "open", createdAt: `${day}T07:00:00.000Z` });
+      h3.store.setKv(key, JSON.stringify([{ title: `Sync ${day}`, day }]));
+    }
+    new Prompter(h3).tick(thu(10));
+    expect(h3.store.question("reviews:2026-09-17")).toMatchObject({ status: "expired" });
+    expect(h3.store.questions("open").find((q) => q.key === "stale")).toBeUndefined();
+    // Today's card being read, or with an unreadable list: nothing merges into it, the earlier card stays.
+    for (const block of ["reading", "unreadable"] as const) {
+      const h4 = new Hub(new Store(":memory:"));
+      for (const [key, day] of [["reviews:2026-09-23", "2026-09-22"], ["reviews:2026-09-24", "2026-09-23"]] as const) {
+        h4.store.putQuestion({ id: key, kind: "review", key, prompt: "x", options: [], priority: 70, status: "open", createdAt: `${day}T07:00:00.000Z` });
+        h4.store.setKv(key, JSON.stringify([{ title: `Sync ${day}`, day }]));
+      }
+      if (block === "unreadable") h4.store.setKv("reviews:2026-09-24", "not json");
+      else (h4 as unknown as { reading: Map<string, { n: number }> }).reading.set("reviews:2026-09-24", { n: 1 });
+      new Prompter(h4).tick(thu(9));
+      expect(h4.store.questions("open").filter((q) => q.kind === "review").map((q) => q.key).sort()).toEqual(["reviews:2026-09-23", "reviews:2026-09-24"]);
+    }
+    // One earlier card alone, nothing new: left as it is.
+    const h2 = new Hub(new Store(":memory:"));
+    h2.store.putQuestion({ id: "q1", kind: "review", key: "reviews:2026-09-23", prompt: "x", options: [], priority: 70, status: "open", createdAt: "2026-09-23T07:00:00.000Z" });
+    h2.store.setKv("reviews:2026-09-23", JSON.stringify([{ title: "Wed sync", day: "2026-09-22" }]));
+    new Prompter(h2).tick(thu(7));
+    expect(h2.store.questions("open").filter((q) => q.kind === "review").map((q) => q.key)).toEqual(["reviews:2026-09-23"]);
+  });
+
   // it_mx8aqb93zi5o4: the plan, prep and wrap cards skip away time (holdForAway); the meeting list didn't, so a
   // meeting you accepted before booking the day off came back on the next morning's card.
   test("a meeting inside an out-of-office block goes on neither the end-of-day nor the morning card", () => {
