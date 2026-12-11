@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Agents, type CmuxDeps } from "../src/server/agents.ts";
 import { Store } from "../src/server/db.ts";
 import { Hub, queuedNote } from "../src/server/hub.ts";
-import { cardItemIds, errorKey, FOLD_WINDOW_MS, FOLD_PREFIX, foldJobs, isFoldCard, pruneFold } from "../src/server/stopped-fold.ts";
+import { cardItemIds, errorKey, FOLD_WINDOW_MS, FOLD_PREFIX, foldJobs, foldKey, foldWindowMs, isFoldCard, pruneFold, TRANSIENT_FOLD_WINDOW_MS } from "../src/server/stopped-fold.ts";
 import { Prompter } from "../src/server/prompter.ts";
 import { blockedOption } from "../src/web/parts.tsx";
 import type { Item, Job } from "../src/shared/types.ts";
@@ -37,7 +37,7 @@ test("five jobs failing 'Connection error.' in the same second draw one card", (
   const q = open[0]!;
   expect(q.key).toBe(`${FOLD_PREFIX}job_0`);
   expect(q.itemId).toBeUndefined();
-  expect(q.prompt).toBe("5 agents stopped on the same error. Where do they stand?");
+  expect(q.prompt).toBe("5 agents stopped on a network error. Where do they stand?");
   expect(q.picks!.map((p) => p.id)).toEqual(["it_0", "it_1", "it_2", "it_3", "it_4"]);
   expect(foldJobs(q)).toEqual({ it_0: "job_0", it_1: "job_1", it_2: "job_2", it_3: "job_3", it_4: "job_4" });
   expect(q.options.map((o) => o.id)).toEqual(["check", "check-ticked", "rerun", "rerun-ticked", "today"]);
@@ -50,20 +50,21 @@ test("five jobs failing 'Connection error.' in the same second draw one card", (
 
 test("a retry suffix is the same error; a different error gets its own card", () => {
   const { hub, jobs, fail } = setup(3);
-  fail(jobs[0]!.id, "Connection error.");
-  fail(jobs[1]!.id, "Connection error. (again after one retry)");
-  fail(jobs[2]!.id, "Request timed out.");
+  fail(jobs[0]!.id, "pi exited (1)");
+  fail(jobs[1]!.id, "pi exited (1) (again after one retry)");
+  fail(jobs[2]!.id, "pi exited (137)");
+  expect(stopped(hub).find((q) => isFoldCard(q))!.prompt).toBe("2 agents stopped on the same error. Where do they stand?");
   const open = stopped(hub);
   expect(open.map((q) => q.key).sort()).toEqual(["after:fold:job_0", "after:job_2"]);
   expect(errorKey("Connection error. (again after one retry)")).toBe("Connection error.");
 });
 
-test("a stop more than 2 min after the last one gets its own card", () => {
+test("a stop more than 2 min after the last one gets its own card (not a network error)", () => {
   const { hub, jobs, fail } = setup(2);
-  fail(jobs[0]!.id, "Connection error.");
+  fail(jobs[0]!.id, "pi exited (1)");
   const j0 = hub.store.job(jobs[0]!.id)!;
   hub.store.putJob({ ...j0, finishedAt: new Date(Date.now() - 3 * 60_000).toISOString() });
-  fail(jobs[1]!.id, "Connection error.");
+  fail(jobs[1]!.id, "pi exited (1)");
   expect(stopped(hub).map((q) => q.key).sort()).toEqual(["after:job_0", "after:job_1"]);
 });
 
@@ -188,13 +189,13 @@ test("Send ticked again: the unticked rows come back on the card", async () => {
 
 test("the window is anchored to the job that started the card: stops 1.5 min apart don't chain forever", () => {
   const { hub, jobs, fail } = setup(3);
-  fail(jobs[0]!.id, "Connection error.");
-  fail(jobs[1]!.id, "Connection error.");
+  fail(jobs[0]!.id, "pi exited (1)");
+  fail(jobs[1]!.id, "pi exited (1)");
   const key = stopped(hub)[0]!.key;
   // The card's first stop is now 3 min back, the second 1.5 min: a third stop joins neither the card nor its rows.
   hub.store.putJob({ ...hub.store.job("job_0")!, finishedAt: new Date(Date.now() - 3 * 60_000).toISOString() });
   hub.store.putJob({ ...hub.store.job("job_1")!, finishedAt: new Date(Date.now() - FOLD_WINDOW_MS * 0.75).toISOString() });
-  fail(jobs[2]!.id, "Connection error.");
+  fail(jobs[2]!.id, "pi exited (1)");
   const open = stopped(hub);
   expect(open.map((q) => q.key).sort()).toEqual([key, "after:job_2"]);
 });
@@ -277,4 +278,103 @@ test("a restart with a fold card open leaves it as it is", () => {
   const before = JSON.stringify(stopped(hub));
   new Agents(hub, noCmux);
   expect(JSON.stringify(stopped(hub))).toBe(before);
+});
+
+// 11-21 20:43-22:39: a gateway outage stopped jobs on "getaddrinfo ENOTFOUND" over 2 h and drew a card each.
+const DNS = "Connection error.: getaddrinfo ENOTFOUND gateway.opencode.cloudflare.dev";
+const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+
+test("six stops on the same network error over 2 h draw one card with one 'Send all again'", () => {
+  const { hub, jobs, fail } = setup(6);
+  for (let i = 0; i < 6; i++) {
+    fail(jobs[i]!.id, i % 2 ? `${DNS} (again after one retry)` : DNS);
+    // Age every stop so far by 24 min, so the next one lands 24 min after this one (the first ends up 2 h 24 min back).
+    for (let k = 0; k <= i; k++) hub.store.putJob({ ...hub.store.job(`job_${k}`)!, finishedAt: ago((i - k + 1) * 24 * 60_000) });
+  }
+  const open = stopped(hub);
+  expect(open.map((q) => q.key)).toEqual([`${FOLD_PREFIX}job_0`]);
+  expect(Object.keys(foldJobs(open[0]!))).toEqual(["it_0", "it_1", "it_2", "it_3", "it_4", "it_5"]);
+  expect(open[0]!.options.find((o) => o.id === "rerun")!.label).toBe("Send all 6 again");
+});
+
+test("a network-error stop more than 3 h after the card's first one gets its own card", () => {
+  const { hub, jobs, fail } = setup(3);
+  fail(jobs[0]!.id, DNS);
+  fail(jobs[1]!.id, DNS);
+  const key = stopped(hub)[0]!.key;
+  hub.store.putJob({ ...hub.store.job("job_0")!, finishedAt: ago(TRANSIENT_FOLD_WINDOW_MS + 60_000) });
+  hub.store.putJob({ ...hub.store.job("job_1")!, finishedAt: ago(TRANSIENT_FOLD_WINDOW_MS + 60_000) });
+  fail(jobs[2]!.id, DNS);
+  expect(stopped(hub).map((q) => q.key).sort()).toEqual([key, "after:job_2"]);
+});
+
+test("the long window is for network errors only; one outage failing in different ways is still one card", () => {
+  expect(foldWindowMs("Connection error.")).toBe(TRANSIENT_FOLD_WINDOW_MS);
+  expect(foldWindowMs(DNS)).toBe(TRANSIENT_FOLD_WINDOW_MS);
+  expect(foldWindowMs("pi exited (1)")).toBe(FOLD_WINDOW_MS);
+  expect(foldWindowMs("401 Unauthorized")).toBe(FOLD_WINDOW_MS);
+  expect(foldWindowMs("rate limit exceeded")).toBe(FOLD_WINDOW_MS);
+  expect(foldKey(DNS)).toBe(foldKey("Connection error.: AggregateError (ECONNREFUSED) (couldn't nudge the session)"));
+  expect(foldKey("network error (couldn't nudge the session)")).toBe(foldKey(DNS));
+  expect(foldKey("network error (nudge didn't start a new turn)")).toBe(foldKey(DNS));
+  expect(foldWindowMs("network error")).toBe(FOLD_WINDOW_MS); // not ours: no retry suffix
+  expect(foldWindowMs("network error (couldn't nudge the session)")).toBe(TRANSIENT_FOLD_WINDOW_MS);
+  for (const e of ["pi exited (1)", "401 Unauthorized", "rate limit exceeded", "network error budget"]) expect(foldKey(e)).not.toBe(foldKey(DNS));
+  // 11-21 as it happened: ECONNREFUSED 20:28, ENOTFOUND 20:43, ECONNREFUSED 21:01, ENOTFOUND 21:35, 21:54, 22:39.
+  const { hub, jobs, fail } = setup(6);
+  const refused = "Connection error.: AggregateError (ECONNREFUSED) (couldn't nudge the session)";
+  const errs = [refused, `${DNS} (again after one retry)`, refused, DNS, DNS, DNS];
+  const mins = [0, 15, 33, 67, 86, 131];
+  for (let i = 0; i < 6; i++) {
+    // Each stop happens now; the ones before it are as far back as they really were (the last sees the first 131 min ago).
+    for (let k = 0; k < i; k++) hub.store.putJob({ ...hub.store.job(`job_${k}`)!, finishedAt: ago((mins[i]! - mins[k]!) * 60_000) });
+    fail(jobs[i]!.id, errs[i]!);
+  }
+  const open = stopped(hub);
+  expect(open.map((q) => q.key)).toEqual([`${FOLD_PREFIX}job_0`]);
+  expect(open[0]!.picks).toHaveLength(6);
+  expect(open[0]!.prompt).toBe("6 agents stopped on a network error. Where do they stand?");
+});
+
+test("other errors keep the 2-minute window: a minute apart folds, 30 min apart doesn't", () => {
+  const { hub, jobs, fail } = setup(2);
+  fail(jobs[0]!.id, "pi exited (1)");
+  hub.store.putJob({ ...hub.store.job("job_0")!, finishedAt: ago(60_000) });
+  fail(jobs[1]!.id, "pi exited (1)");
+  expect(stopped(hub).map((q) => q.key)).toEqual([`${FOLD_PREFIX}job_0`]);
+  const h2 = setup(2);
+  h2.fail("job_0", "pi exited (1)");
+  h2.hub.store.putJob({ ...h2.hub.store.job("job_0")!, finishedAt: ago(30 * 60_000) });
+  h2.fail("job_1", "pi exited (1)");
+  expect(stopped(h2.hub).map((q) => q.key).sort()).toEqual(["after:job_0", "after:job_1"]);
+});
+
+test("a network fold card that loses a row keeps its network wording and still takes new stops", () => {
+  const { hub, jobs, fail } = setup(4);
+  fail(jobs[0]!.id, DNS);
+  fail(jobs[1]!.id, "Request timed out.");
+  fail(jobs[2]!.id, DNS);
+  hub.store.putItem({ ...hub.store.item("it_1")!, status: "done" });
+  pruneFold(hub, stopped(hub)[0]!);
+  const q = stopped(hub)[0]!;
+  expect(q.prompt).toBe("2 agents stopped on a network error. Where do they stand?");
+  fail(jobs[3]!.id, "Connection error.: AggregateError (ECONNREFUSED)");
+  expect(stopped(hub).map((x) => x.key)).toEqual([q.key]);
+  expect(Object.keys(foldJobs(stopped(hub)[0]!))).toEqual(["it_0", "it_2", "it_3"]);
+});
+
+test("Work HQ's own detail-less network retry stops, 90 min apart, share one card", () => {
+  const { hub, jobs, fail } = setup(2);
+  fail(jobs[0]!.id, "network error (couldn't nudge the session)");
+  hub.store.putJob({ ...hub.store.job("job_0")!, finishedAt: ago(90 * 60_000) });
+  fail(jobs[1]!.id, "network error (nudge didn't start a new turn)");
+  expect(stopped(hub).map((q) => q.key)).toEqual([`${FOLD_PREFIX}job_0`]);
+});
+
+test("a bare 'network error' (not Work HQ's retry text) keeps the 2-minute window", () => {
+  const { hub, jobs, fail } = setup(2);
+  fail(jobs[0]!.id, "network error");
+  hub.store.putJob({ ...hub.store.job("job_0")!, finishedAt: ago(90 * 60_000) });
+  fail(jobs[1]!.id, "network error");
+  expect(stopped(hub).map((q) => q.key).sort()).toEqual(["after:job_0", "after:job_1"]);
 });

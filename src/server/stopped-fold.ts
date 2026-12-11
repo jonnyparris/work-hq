@@ -5,14 +5,37 @@
  * `after:fold:<job id>` card (keyed by its first stop; later stops are measured against that one) lists the items, with "Check" (a verify agent each) and "Send again" (the same
  * action, same note) for the ticked ones or all of them.
  *
+ * A network outage lasts hours and fails in more than one way: 11-21 one gateway outage stopped six jobs over 2 h, four
+ * on "getaddrinfo ENOTFOUND" and two on "ECONNREFUSED", and drew six cards. Every error isTransient matches (plus
+ * agents.ts's detail-less "network error (couldn't nudge…)") counts as the same error, and those fold within
+ * TRANSIENT_FOLD_WINDOW_MS of the card's first stop instead.
+ *
  * The card keeps its item → job map on its own options (the stoppedPicks effect's `jobs`), so nothing else stores it.
  */
 import type { Effect, Item, Job, Question, QuestionOption, QuestionPick } from "../shared/types.ts";
 import { isOpen } from "./dedupe.ts";
 import type { Hub } from "./hub.ts";
+import { isTransient } from "./launch-gate.ts";
 
 export const FOLD_PREFIX = "after:fold:";
 export const FOLD_WINDOW_MS = 2 * 60_000;
+export const TRANSIENT_FOLD_WINDOW_MS = 3 * 3600_000;
+
+// Not an error text anyone writes, so a real error can't land in the network class by its wording.
+const NETWORK = "\u0000network";
+
+// agents.ts's text when a network-blip retry ends and the session gave no detail: "network error (couldn't nudge the
+// session)" / "(nudge didn't start a new turn)". Only with that suffix: a bare "network error" from elsewhere isn't one.
+const RETRY_GAVE_UP = /^network error \((?:couldn't nudge|nudge didn't)/i;
+
+/** What two stops must share to fold: the error (errorKey), or for any network error, just that it is one. */
+export function foldKey(error?: string): string | undefined {
+  const e = errorKey(error);
+  return e && (isTransient(e) || RETRY_GAVE_UP.test(error!.trim())) ? NETWORK : e;
+}
+
+/** How far apart two stops on this error may be and still share a card: hours for a network outage, minutes otherwise. */
+export const foldWindowMs = (error?: string) => (foldKey(error) === NETWORK ? TRANSIENT_FOLD_WINDOW_MS : FOLD_WINDOW_MS);
 
 export const isFoldCard = (q: Pick<Question, "key">) => q.key.startsWith(FOLD_PREFIX);
 
@@ -78,7 +101,10 @@ export function foldCard(members: Member[], error: string) {
     itemId: n === 1 ? members[0]!.item.id : undefined,
     badge: "Agents stopped",
     priority: 75,
-    prompt: n === 1 ? `Agent stopped: ${members[0]!.item.title}. Where does it stand?` : `${n} agents stopped on the same error. Where do they stand?`,
+    prompt:
+      n === 1
+        ? `Agent stopped: ${members[0]!.item.title}. Where does it stand?`
+        : `${n} agents stopped on ${foldKey(error) === NETWORK ? "a network error" : "the same error"}. Where do they stand?`,
     // The list is in the context too, so a typed note reads against it.
     context: `${error}\n${picks.map((p) => `- ${p.label} (${p.hint})`).join("\n")}`,
     // One row: nothing to tick (the options read the card's own map).
@@ -91,22 +117,23 @@ const finished = (j: Pick<Job, "finishedAt">) => (j.finishedAt ? Date.parse(j.fi
 
 /**
  * A job just failed: fold it into one card with the other open stopped cards that failed on the same error within
- * FOLD_WINDOW_MS. Returns false when there's nothing to fold with: the caller asks its usual after-card.
+ * foldWindowMs of it. Returns false when there's nothing to fold with: the caller asks its usual after-card.
  */
 export function foldStopped(hub: Hub, job: Job, item: Item): boolean {
-  const key = errorKey(job.error);
+  const key = foldKey(job.error);
   const at = finished(job);
   if (!key || Number.isNaN(at)) return false;
   const store = hub.store;
-  const within = (j: Job | undefined): j is Job => !!j && errorKey(j.error) === key && Math.abs(at - finished(j)) <= FOLD_WINDOW_MS;
+  const span = foldWindowMs(job.error);
+  const within = (j: Job | undefined): j is Job => !!j && foldKey(j.error) === key && Math.abs(at - finished(j)) <= span;
   const near = (j: Job | undefined): j is Job => within(j) && j.status === "failed";
   const open = store.questions("open");
   // An open fold card on the same error drawn within the window. Anchored to the job that started it, so stops a
-  // little under 2 min apart don't chain one card forever.
+  // little under the window apart don't chain one card forever.
   // The card's error is its context's first line: the anchor job's own error is cleared if it reports after all.
   const fold = open.find((q) => {
     const first = isFoldCard(q) ? store.job(q.key.slice(FOLD_PREFIX.length)) : undefined;
-    return !!first && errorKey(q.context?.split("\n")[0]) === key && Math.abs(at - finished(first)) <= FOLD_WINDOW_MS;
+    return !!first && foldKey(q.context?.split("\n")[0]) === key && Math.abs(at - finished(first)) <= span;
   });
   // Single stopped cards (after:<job id>) inside the window. Only stopped ones: a finished job's card is a real question.
   const peers = open.flatMap((q) => {

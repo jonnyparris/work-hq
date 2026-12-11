@@ -145,7 +145,10 @@ re-asks any whose facts changed, and leaves you the short list. Its prompt keeps
 An **Agent finished / Agent stopped** card has **Check for me**. It sends a read-only verify agent to find out if
 the job's work landed. The agent reads the job's pi transcript, its job folder, its worktree branch and any MRs or
 tickets it names, so it still works after the cmux session was closed. It reports back with a card that proposes the status.
-Agents that stop on the same error within 2 minutes of the first (a gateway blip, a restart) share one **Agents stopped** card:
+Agents that stop on the same error within 2 minutes of the first (a restart) share one **Agents stopped** card. The
+network errors on Work HQ's retry list (`isTransient`: DNS lookup failure, `ECONNREFUSED`/`ECONNRESET`/`ETIMEDOUT`,
+"Request timed out", "Connection error", "fetch failed", a cut stream; not auth, quota or rate limits) count as one error.
+Their window is 3 hours from the card's first stop, so an outage of up to 3 hours draws one card:
 check them or send them again, all at once or the ticked ones.
 
 Not sure what a button does? Point at it. The line under the buttons says what happens to the item, whether an
