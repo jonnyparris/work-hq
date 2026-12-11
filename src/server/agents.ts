@@ -10,6 +10,7 @@ import { claimsDispatch, claimsStatus, parksDispatch } from "../shared/dead-butt
 import { explainKey, sentences } from "../shared/detail.ts";
 import { spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { loadavg } from "node:os";
 import { resolve } from "node:path";
 import type { ActionKind, AgentReport, Item, Job, JobKind, NoteDecision, QuestionOption } from "../shared/types.ts";
@@ -76,6 +77,12 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 /** Tool-less triage: no tools, no context files, skills or prompt templates, no session file. */
 const TRIAGE_FLAGS = ["-nt", "-nc", "-ns", "-np", "--no-session"];
 const DIALOG_METHODS = new Set(["select", "confirm", "input", "editor"]);
+/** One "Couldn't triage" card per mode + words, not per job: 11-27..12-08 the same Dodo model-watch line stacked
+ *  eight cards, one per failed run. */
+export function triageFailedKey(text: string, mode: TriageMode) {
+  return `triage-failed:${createHash("sha256").update(`${mode}\n${text.trim()}`).digest("hex").slice(0, 16)}`;
+}
+
 /** How long a cmux turn that ended on a model error gets to recover (new turn or report) before the job fails. */
 export const ERROR_GRACE_MS = 180_000;
 /** A cmux job with no workspace that has written no beacon this long after it started is failed (see pollCmux). */
@@ -1375,13 +1382,31 @@ export class Agents implements Dispatcher {
     if (!text) return;
     const mode = saved!.mode ?? "chat";
     const quote = text.length > 80 ? `${text.slice(0, 80)}…` : text;
+    const key = triageFailedKey(text, mode);
+    const where = mode === "review" ? "Review note" : "Command bar";
+    const why = error.replace(/\s+/g, " ").trim() || "no error text"; // one line: a blank line in it would read as a note's paragraph
+    const context = (times: number) =>
+      `${where} · ${why}.${times > 1 ? ` Failed ${times} times.` : ""} Your words are in the journal; nothing was acted on.`;
+    // Same words failed again while their card is open: refresh that card (latest error, count), no second card.
+    // Ours is everything before the first note reply (Hub.applyNote appends "\n\n**You asked:** …"); replies stay.
+    // A deferred card stays deferred: the words and the Retry are the same.
+    const open = this.hub.store.openQuestionByKey(key);
+    if (open) {
+      const was = open.context ?? "";
+      const cut = was.indexOf("\n\n**You asked:**");
+      const head = cut < 0 ? was : was.slice(0, cut);
+      const before = Number(/Failed (\d+) times\. Your words are in the journal/.exec(head)?.[1] ?? 1);
+      open.context = context(before + 1) + (cut < 0 ? "" : was.slice(cut));
+      this.hub.emit({ type: "question", data: this.hub.store.putQuestion(open) });
+      return;
+    }
     this.hub.ask({
       kind: "open",
-      key: `triage-failed:${jobId}`,
+      key,
       badge: "Triage failed",
       priority: 85,
       prompt: `Couldn't triage: "${quote}"`,
-      context: `${mode === "review" ? "Review note" : "Command bar"} · ${error}. Your words are in the journal; nothing was acted on.`,
+      context: context(1),
       options: [
         { id: "retry", label: "Retry", tone: "primary", effect: { type: "triage", text, mode } },
         { id: "drop", label: "Drop", tone: "quiet", effect: { type: "noop" } },

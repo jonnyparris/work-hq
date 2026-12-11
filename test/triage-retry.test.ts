@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { Agents, type CmuxDeps } from "../src/server/agents.ts";
+import { Agents, type CmuxDeps, triageFailedKey } from "../src/server/agents.ts";
 import { jobDir } from "../src/server/cmux.ts";
 import { Store } from "../src/server/db.ts";
 import { Hub } from "../src/server/hub.ts";
@@ -92,7 +92,7 @@ test("blips twice (timeout): no third run, words come back on the card", async (
   expect(calls.run).toBe(2);
   expect(calls.apply).toBe(0);
   expect(hub.store.job(r.jobId)!.status).toBe("failed");
-  expect(hub.store.questions("open")[0]?.key).toBe(`triage-failed:${r.jobId}`);
+  expect(hub.store.questions("open")[0]?.key).toBe(triageFailedKey("book the room", "chat"));
 });
 
 // The usage digest counts network-error retries from job.nudges.transient. Only cmux jobs wrote it, so triage
@@ -177,7 +177,7 @@ test("restart caught a triage mid-run: its words come back on a card", () => {
   new Agents(hub, noCmux);
   expect(hub.store.job(job.id)!.status).toBe("failed");
   const [q] = hub.store.questions("open");
-  expect(q?.key).toBe(`triage-failed:${job.id}`);
+  expect(q?.key).toBe(triageFailedKey("do the thing after lunch", "chat"));
   expect(q?.context).toContain("server restarted mid-run");
   expect(q?.options[0]?.effect).toEqual({ type: "triage", text: "do the thing after lunch", mode: "chat" });
 });
@@ -202,4 +202,58 @@ test("follow-up question from triage: tapping an option re-runs triage with the 
   expect(calls.apply).toBe(2);
   expect(hub.store.items().map((i) => i.title)).toContain("Chase the vendor");
   expect(hub.store.journal().some((j) => j.text === "Send an agent? → Yes — only Q3")).toBe(true);
+});
+
+// 11-27..12-08: eight "Couldn't triage: Dodo model watch failed…" cards, same words, one per failed job. The card is
+// keyed on the words, so a repeat failure refreshes the open card instead of stacking another.
+test("same words fail twice: one open card, latest error, count; other mode or words get their own", async () => {
+  const words = "Dodo model watch failed: git fetch main (5 tries).";
+  const { hub, agents } = setup([
+    { ok: false, text: "", error: "429 rate limit" },
+    { ok: false, text: "", error: "401 Unauthorized" },
+    { ok: false, text: "", error: "quota exceeded:\n\nline two" },
+    { ok: false, text: "", error: "quota exceeded" },
+    { ok: false, text: "", error: "quota exceeded" },
+    { ok: false, text: "", error: "quota exceeded" },
+  ]);
+  const a = await agents.triage(words);
+  const b = await agents.triage(`  ${words} `);
+  expect(a.jobId).not.toBe(b.jobId);
+  const open = hub.store.questions("open");
+  expect(open).toHaveLength(1);
+  expect(open[0]?.key).toBe(triageFailedKey(words, "chat"));
+  expect(open[0]?.context).toContain("401 Unauthorized");
+  expect(open[0]?.context).not.toContain("429");
+  expect(open[0]?.context).toContain("Failed 2 times");
+  const [first] = open;
+  if (!first) throw new Error("no card");
+  first.context += "\n\n**You asked:** why?\n**HQ:** the gateway was down.";
+  hub.store.putQuestion(first);
+  await agents.triage(words);
+  const [third] = hub.store.questions("open");
+  expect(third?.context).toContain("**HQ:** the gateway was down.");
+  expect(third?.context).toContain("quota exceeded: line two. Failed 3 times.");
+  expect(third?.context?.split("\n\n")).toHaveLength(2);
+  await agents.triage(words);
+  const [fourth] = hub.store.questions("open");
+  expect(fourth?.context).toContain("Failed 4 times");
+  expect(fourth?.context).not.toContain("line two");
+  expect(fourth?.context?.split("\n\n")).toHaveLength(2);
+  await agents.triage(words, "review");
+  await agents.triage("something else");
+  expect(hub.store.questions("open")).toHaveLength(3);
+});
+
+test("answered card: the next failure on the same words opens a fresh card", async () => {
+  const { hub, agents } = setup([{ ok: false, text: "", error: "quota exceeded" }, { ok: false, text: "", error: "quota exceeded" }]);
+  await agents.triage("book the room");
+  const [q] = hub.store.questions("open");
+  if (!q) throw new Error("no card");
+  await hub.answer(q.id, "drop");
+  expect(hub.store.questions("open")).toHaveLength(0);
+  await agents.triage("book the room");
+  const open = hub.store.questions("open");
+  expect(open).toHaveLength(1);
+  expect(open[0]?.id).not.toBe(q.id);
+  expect(open[0]?.context).not.toContain("Failed");
 });
