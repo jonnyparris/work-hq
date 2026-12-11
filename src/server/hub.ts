@@ -75,7 +75,8 @@ export interface Dispatcher {
   readNote?(questionId: string, text: string): Promise<NoteDecision | undefined>;
   gatewayLogin?(app: string): Promise<void>;
   accessLogin?(app: string, rerun?: string | string[]): Promise<void>;
-  triage?(text: string, mode: "chat" | "review"): Promise<unknown>;
+  /** `opts.from`: the script that sent the words (`whq say --from`), so a failure card names it. */
+  triage?(text: string, mode: "chat" | "review", opts?: { from?: string }): Promise<unknown>;
   sweep?(name: "transcripts" | "calendar", opts?: { since?: string }): Promise<unknown>;
   /** Focus a job's cmux workspace. */
   focus?(jobId: string): unknown;
@@ -816,7 +817,7 @@ export class Hub {
       case "triage":
         // Not awaited: triage takes seconds and the card has already been answered.
         // A note typed with the tap is part of the answer ("Yes — but only the Q3 numbers").
-        void this.dispatcher?.triage?.(note?.trim() ? `${effect.text}\nThey added: ${note.trim()}` : effect.text, effect.mode)?.catch((e) => this.toast(`Triage failed again: ${errText(e)}`, "warn"));
+        void this.dispatcher?.triage?.(note?.trim() ? `${effect.text}\nThey added: ${note.trim()}` : effect.text, effect.mode, effect.from ? { from: effect.from } : undefined)?.catch((e) => this.toast(`Triage failed again: ${errText(e)}`, "warn"));
         break;
       case "commitPlan": {
         // The card shows every today item; what's left unticked leaves today (10-21: unticking did nothing,
@@ -1559,10 +1560,8 @@ export class Hub {
    * Only the journal line changes: triage still files what it makes like any other ask.
    */
   journalSay(text: string, from?: unknown) {
-    if (from !== undefined && from !== null && typeof from !== "string") throw new Error("from must be a script name");
-    if (!from) return this.journal(text, { who: "you" });
-    // A name given but blank or all odd characters is still a script, never you.
-    const src = from.trim().replace(/\s+/g, "-").replace(/[^\w.-]/g, "").slice(0, 40) || "script";
+    const src = sayFrom(from);
+    if (!src) return this.journal(text, { who: "you" });
     return this.journal(`From ${src}: ${text}`, { who: "agent" });
   }
 
@@ -1965,7 +1964,7 @@ export function effectText(e: Effect): string {
     case "status": return `status ${e.status}`;
     case "dispatch": return `dispatch ${e.action}`;
     case "open": return `open ${e.url}`;
-    case "triage": return "triage (re-read as a command-bar note)";
+    case "triage": return e.from ? `triage (re-read ${e.from}'s words)` : "triage (re-read as a command-bar note)";
     case "schedule": return `schedule ${e.label}`;
     case "snooze": return `snooze ${e.minutes} min`;
     case "when": return "ask when (needs a note)";
@@ -2311,4 +2310,14 @@ export function hash(s: string) {
   let h = 0;
   for (let i = 0; i < s.length; i++) h = (Math.imul(31, h) + s.charCodeAt(i)) | 0;
   return (h >>> 0).toString(36);
+}
+
+/**
+ * The script name `whq say --from` sent, cleaned for a journal line or card: undefined when none was given (the owner
+ * typed it). A name given but blank or all odd characters is still a script, never the owner. Throws on a non-string.
+ */
+export function sayFrom(from: unknown): string | undefined {
+  if (from !== undefined && from !== null && typeof from !== "string") throw new Error("from must be a script name");
+  if (!from) return undefined;
+  return from.trim().replace(/\s+/g, "-").replace(/[^\w.-]/g, "").slice(0, 40) || "script";
 }

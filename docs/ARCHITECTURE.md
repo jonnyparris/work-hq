@@ -156,7 +156,7 @@
   sibling was retried.
   Tool-less triage gets one retry too: a blip whose attempt ran under 60 s, machine sleep excluded and
   rate-limit backoff included (`TRIAGE_BLIP_MAX_FIRST_MS`), reruns once after 10 s (`TRIAGE_BLIP_RETRY_MS`); a second failure
-  puts the words on a Retry / Drop card. That card is keyed on mode + words (`triageFailedKey`), not the job: the same
+  puts the words on a Retry / Drop card. That card is keyed on mode + words (+ the script, for `whq say --from`; `triageFailedKey`), not the job: the same
   words failing again while it's open refresh it (latest error, "Failed N times") instead of stacking a second one
   (11-27..12-08: eight identical Dodo model-watch cards). No card on the first blip, just a journal and job-log line;
   the rerun is counted in `job.nudges.transient` as it starts, like the action one. 12-08: the digest counted only cmux

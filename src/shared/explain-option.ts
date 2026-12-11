@@ -55,7 +55,7 @@ function effectLine(e: Effect, q?: Question): string {
     case "noop": return "Closes this card. Nothing else changes";
     case "gatewayLogin": return `Opens a browser tab to log in to ${e.app}. Paused sweeps start again once it works`;
     case "accessLogin": return `Opens a browser tab to log in to ${e.app}${e.rerun?.length ? ", then reruns the job that hit the login" : ""}`;
-    case "triage": return "Reads your earlier words again, as if typed in the command bar, and acts on them";
+    case "triage": return e.from ? `Reads the words ${e.from} sent again and acts on them` : "Reads your earlier words again, as if typed in the command bar, and acts on them";
     case "commitPlan": return "Commits the ticked items to today. Items on today that you left unticked go back to Proposed";
     case "prepMeetings": return "Sends one prep agent per ticked meeting. Each writes a brief and opens it";
     case "donePicks": return e.all ? "Marks every item listed here as done. No agent is sent" : "Marks each ticked item as done. The rest stay as they are. No agent is sent";

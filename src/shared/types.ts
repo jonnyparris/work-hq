@@ -221,7 +221,7 @@ export type Effect =
   /** Run `cloudflared access login <app>` for any other Access app a local job needs (`whq access-login`). */
   | { type: "accessLogin"; app: string; rerun?: string | string[] }
   /** Run triage again on words a failed triage kept (command bar, review notes). */
-  | { type: "triage"; text: string; mode: "chat" | "review" }
+  | { type: "triage"; text: string; mode: "chat" | "review"; from?: string }
   /** Morning plan: the items picked on the card (sent with the answer as `itemIds`) go to today. */
   | { type: "commitPlan" }
   /** Morning prep card: send a prep agent for each meeting ticked in the card's `picks` (sent with the answer as `picks`). */

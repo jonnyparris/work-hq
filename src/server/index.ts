@@ -12,7 +12,7 @@ import { config, memoryOn } from "./config.ts";
 import { resetDemo } from "./demo.ts";
 import { DemoSandbox } from "./demo-sandbox.ts";
 import { Store, nowIso } from "./db.ts";
-import { Hub } from "./hub.ts";
+import { Hub, sayFrom } from "./hub.ts";
 import { stampConsole } from "./log-time.ts";
 import { summarise } from "./load.ts";
 import { MemoryClient } from "./memory.ts";
@@ -205,7 +205,8 @@ const server = Bun.serve({
           if (!b.text?.trim()) throw new Error("say something");
           const mode = b.mode === "review" ? "review" : "chat";
           hub.journalSay(b.text.trim(), b.from); // `from`: a script (`whq say --from`), not the owner typing
-          const r = await agents.triage(b.text.trim(), mode);
+          const from = sayFrom(b.from);
+          const r = await agents.triage(b.text.trim(), mode, from ? { from } : undefined);
           // A meeting row's words, triaged: that meeting is answered, keep it off the unrecorded-meetings card.
           if (mode === "review" && typeof b.eventId === "string" && b.eventId) hub.markReviewed(b.eventId);
           return r;

@@ -18,7 +18,7 @@ import * as cmux from "./cmux.ts";
 import { config } from "./config.ts";
 import { newId, nowIso } from "./db.ts";
 import { type DemoScript, demoActionScript, demoSweepScript, feedLine } from "./demo.ts";
-import { ACCESS_APP, accessReruns, type Dispatcher, errText, type Hub, isCrash, queuedNote, rerunLabel } from "./hub.ts";
+import { ACCESS_APP, accessReruns, type Dispatcher, errText, type Hub, isCrash, queuedNote, rerunLabel, sayFrom } from "./hub.ts";
 import { GatewayToken } from "./gateway-token.ts";
 import { backoffMs, isRateLimited, isTransient, LaunchGate, RunCap } from "./launch-gate.ts";
 import { OtherAgents } from "./other-agents.ts";
@@ -78,9 +78,11 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const TRIAGE_FLAGS = ["-nt", "-nc", "-ns", "-np", "--no-session"];
 const DIALOG_METHODS = new Set(["select", "confirm", "input", "editor"]);
 /** One "Couldn't triage" card per mode + words, not per job: 11-27..12-08 the same Dodo model-watch line stacked
- *  eight cards, one per failed run. */
-export function triageFailedKey(text: string, mode: TriageMode) {
-  return `triage-failed:${createHash("sha256").update(`${mode}\n${text.trim()}`).digest("hex").slice(0, 16)}`;
+ *  eight cards, one per failed run. `from` (a `whq say --from` script) gets its own card: a fold across sources would
+ *  mislabel it or its Retry. The owner's key is unchanged, so cards open from before `from` existed still fold; the
+ *  NUL separator keeps typed words from posing as a script's. */
+export function triageFailedKey(text: string, mode: TriageMode, from?: string) {
+  return `triage-failed:${createHash("sha256").update(`${mode}\n${text.trim()}${from ? `\0from:${from}` : ""}`).digest("hex").slice(0, 16)}`;
 }
 
 /** How long a cmux turn that ended on a model error gets to recover (new turn or report) before the job fails. */
@@ -1326,10 +1328,11 @@ export class Agents implements Dispatcher {
    * leave the ask only in the journal (10-15: lost for 35 hours). 10-26, 10-27, 11-04: asks right
    * after wake failed on blips and needed a Retry tap.
    */
-  async triage(utterance: string, mode: TriageMode = "chat"): Promise<TriageResult & { jobId: string }> {
+  async triage(utterance: string, mode: TriageMode = "chat", opts: { from?: string } = {}): Promise<TriageResult & { jobId: string }> {
     if (mode !== "review") mode = "chat"; // a Retry card saved before the 🍍 listener went says "pineapple"
+    const from = sayFrom(opts.from); // a script (`whq say --from`): a failure card names it, not the command bar
     const job = this.newJob("triage", mode, utterance.slice(0, 80), "headless");
-    writeFileSync(triageFile(job.id), JSON.stringify({ text: utterance, mode }));
+    writeFileSync(triageFile(job.id), JSON.stringify({ text: utterance, mode, from }));
     const prompt = triagePrompt(utterance, { now: new Date(), items: this.hub.store.items(), events: this.hub.todayEvents(), questions: this.hub.store.questions("open") }, mode);
     const run = () => this.runHeadless(job.id, prompt, { tools: false, thinking: config.pi.triageThinking, perms: false, timeoutMin: 4 });
     const started = Date.now();
@@ -1355,10 +1358,10 @@ export class Agents implements Dispatcher {
       if (this.cancelled(job.id)) return { jobId: job.id, reply: "Triage cancelled." };
       const error = r.error ?? "couldn't parse triage output";
       this.patch(job.id, { status: "failed", error, finishedAt: nowIso() });
-      this.reaskTriage(job.id, error, { text: utterance, mode });
-      return { jobId: job.id, reply: "Triage failed — your words are on a card to retry." };
+      this.reaskTriage(job.id, error, { text: utterance, mode, from });
+      return { jobId: job.id, reply: `Triage failed — ${from ? "the" : "your"} words are on a card to retry.` };
     }
-    const { missed, applied, bulkDispatched, created, updated } = await this.applyTriage(result, mode, utterance);
+    const { missed, applied, bulkDispatched, created, updated } = await this.applyTriage(result, mode, utterance, from);
     // The reply was written before anything ran. If it promised an agent that never started, say so:
     // either a dispatch that failed (missed), or a reply that claims one with dispatch[] empty.
     const unbacked = !result.dispatch?.length && !bulkDispatched && claimsDispatch(result.reply);
@@ -1387,7 +1390,7 @@ export class Agents implements Dispatcher {
   }
 
   /** Put a failed triage's words back in front of the owner: Retry runs triage again, Drop lets them go. */
-  private reaskTriage(jobId: string, error: string, saved?: { text: string; mode: TriageMode }) {
+  private reaskTriage(jobId: string, error: string, saved?: { text: string; mode: TriageMode; from?: string }) {
     if (!saved) {
       try {
         saved = JSON.parse(readFileSync(triageFile(jobId), "utf8"));
@@ -1399,11 +1402,18 @@ export class Agents implements Dispatcher {
     if (!text) return;
     const mode = saved!.mode ?? "chat";
     const quote = text.length > 80 ? `${text.slice(0, 80)}…` : text;
-    const key = triageFailedKey(text, mode);
-    const where = mode === "review" ? "Review note" : "Command bar";
+    // A script's words (`whq say --from`) name the script: they're not yours, and the command bar never saw them.
+    let from: string | undefined;
+    try {
+      from = sayFrom(saved?.from); // read back from triage.json: clean it like any other source
+    } catch {
+      from = "script";
+    }
+    const key = triageFailedKey(text, mode, from);
+    const where = from ? `From ${from}` : mode === "review" ? "Review note" : "Command bar";
     const why = error.replace(/\s+/g, " ").trim() || "no error text"; // one line: a blank line in it would read as a note's paragraph
-    const context = (times: number) =>
-      `${where} · ${why}.${times > 1 ? ` Failed ${times} times.` : ""} Your words are in the journal; nothing was acted on.`;
+    const tail = from ? "Nothing was acted on." : "Your words are in the journal; nothing was acted on.";
+    const context = (times: number) => `${where} · ${why}.${times > 1 ? ` Failed ${times} times.` : ""} ${tail}`;
     // Same words failed again while their card is open: refresh that card (latest error, count), no second card.
     // Ours is everything before the first note reply (Hub.applyNote appends "\n\n**You asked:** …"); replies stay.
     // A deferred card stays deferred: the words and the Retry are the same.
@@ -1412,7 +1422,7 @@ export class Agents implements Dispatcher {
       const was = open.context ?? "";
       const cut = was.indexOf("\n\n**You asked:**");
       const head = cut < 0 ? was : was.slice(0, cut);
-      const before = Number(/Failed (\d+) times\. Your words are in the journal/.exec(head)?.[1] ?? 1);
+      const before = Number(/Failed (\d+) times\. (?:Your words are in the journal|Nothing was acted on)/.exec(head)?.[1] ?? 1);
       open.context = context(before + 1) + (cut < 0 ? "" : was.slice(cut));
       this.hub.emit({ type: "question", data: this.hub.store.putQuestion(open) });
       return;
@@ -1425,7 +1435,7 @@ export class Agents implements Dispatcher {
       prompt: `Couldn't triage: "${quote}"`,
       context: context(1),
       options: [
-        { id: "retry", label: "Retry", tone: "primary", effect: { type: "triage", text, mode } },
+        { id: "retry", label: "Retry", tone: "primary", effect: { type: "triage", text, mode, ...(from ? { from } : {}) } },
         { id: "drop", label: "Drop", tone: "quiet", effect: { type: "noop" } },
       ],
     });
@@ -1479,7 +1489,7 @@ export class Agents implements Dispatcher {
   /** missed: requested dispatches that didn't start (unknown id, bad 'new:' index).
    *  bulkDispatched: cards a bulk dispatch op answered (agents started).
    *  applied: status changes that landed (updates with a status on known ids, bulk done/drop, new items born with a status). */
-  private async applyTriage(t: TriageResult, mode: TriageMode, utterance: string): Promise<{ missed: number; applied: number; bulkDispatched: number; created: Item[]; updated: string[] }> {
+  private async applyTriage(t: TriageResult, mode: TriageMode, utterance: string, from?: string): Promise<{ missed: number; applied: number; bulkDispatched: number; created: Item[]; updated: string[] }> {
     let missed = 0;
     let applied = 0;
     let bulkDispatched = 0;
@@ -1538,7 +1548,7 @@ export class Agents implements Dispatcher {
             type: "multi",
             effects: [
               { type: "noop" }, // keeps the "prompt → answer" journal line
-              { type: "triage", text: `${utterance}\n\nYou asked: ${prompt}\nThey answered: ${l}`, mode },
+              { type: "triage", text: `${utterance}\n\nYou asked: ${prompt}\nThey answered: ${l}`, mode, ...(from ? { from } : {}) },
             ],
           },
         })),

@@ -4,7 +4,8 @@ import { resolve } from "node:path";
 import { Agents, type CmuxDeps, triageFailedKey } from "../src/server/agents.ts";
 import { jobDir } from "../src/server/cmux.ts";
 import { Store } from "../src/server/db.ts";
-import { Hub } from "../src/server/hub.ts";
+import { Hub, sayFrom } from "../src/server/hub.ts";
+import { explainOption } from "../src/shared/explain-option.ts";
 import type { Job } from "../src/shared/types.ts";
 
 // 10-15 09:50Z: a command-bar ask hit a pi crash. The reply said "kept your words in the journal",
@@ -256,4 +257,112 @@ test("answered card: the next failure on the same words opens a fresh card", asy
   expect(open).toHaveLength(1);
   expect(open[0]?.id).not.toBe(q.id);
   expect(open[0]?.context).not.toContain("Failed");
+});
+
+// 12-10: `whq say --from dodo-model-watch` words that failed triage read "Command bar · … Your words are in the
+// journal": they were the script's, and the command bar never saw them. The card names the script.
+test("a script's words fail: the card names the script, Retry keeps it, a second failure still does", async () => {
+  const words = "Dodo model watch failed: git fetch main (5 tries).";
+  const { hub, agents, calls } = setup([
+    { ok: false, text: "", error: "429 rate limit" },
+    { ok: false, text: "", error: "401 Unauthorized" },
+  ]);
+  const r = await agents.triage(words, "chat", { from: "dodo-model-watch" });
+  expect(r.reply).toBe("Triage failed — the words are on a card to retry.");
+  const [q] = hub.store.questions("open");
+  expect(q?.context).toBe("From dodo-model-watch · 429 rate limit. Nothing was acted on.");
+  expect(q?.options[0]?.effect).toEqual({ type: "triage", text: words, mode: "chat", from: "dodo-model-watch" });
+  const retry = q?.options[0];
+  if (!q || !retry) throw new Error("no card");
+  await hub.applyEffect(retry.effect, q, retry);
+  for (let i = 0; i < 100 && !hub.store.questions("open")[0]?.context?.includes("401"); i++) await Bun.sleep(5);
+  expect(calls.run).toBe(2);
+  const open = hub.store.questions("open");
+  expect(open).toHaveLength(1);
+  expect(open[0]?.context).toBe("From dodo-model-watch · 401 Unauthorized. Failed 2 times. Nothing was acted on.");
+});
+
+test("a script's words: the count keeps climbing on the refreshed card", async () => {
+  const err = { ok: false, text: "", error: "quota exceeded" };
+  const { hub, agents } = setup([err, err, err]);
+  for (let i = 0; i < 3; i++) await agents.triage("book the room", "chat", { from: "x.sh" });
+  expect(hub.store.questions("open")[0]?.context).toBe("From x.sh · quota exceeded. Failed 3 times. Nothing was acted on.");
+});
+
+test("the owner's words still say command bar and the journal", async () => {
+  const { hub, agents } = setup([{ ok: false, text: "", error: "quota exceeded" }]);
+  const r = await agents.triage("book the room", "chat", {});
+  expect(r.reply).toBe("Triage failed — your words are on a card to retry.");
+  expect(hub.store.questions("open")[0]?.context).toBe("Command bar · quota exceeded. Your words are in the journal; nothing was acted on.");
+  expect(hub.store.questions("open")[0]?.options[0]?.effect).toEqual({ type: "triage", text: "book the room", mode: "chat" });
+});
+
+test("restart caught a script's triage mid-run: the card names the script from triage.json", () => {
+  const store = new Store(":memory:");
+  const job: Job = { id: "job_tri_restart_from", kind: "triage", name: "chat", title: "watch failed", surface: "headless", status: "running", tail: [], createdAt: new Date().toISOString() };
+  store.putJob(job);
+  writeFileSync(resolve(jobDir(job.id), "triage.json"), JSON.stringify({ text: "watch failed", mode: "chat", from: "dodo-model-watch" }));
+  const hub = new Hub(store);
+  new Agents(hub, noCmux);
+  const [q] = hub.store.questions("open");
+  expect(q?.context).toStartWith("From dodo-model-watch · ");
+  expect(q?.context).toEndWith(". Nothing was acted on.");
+  expect(q?.options[0]?.effect).toEqual({ type: "triage", text: "watch failed", mode: "chat", from: "dodo-model-watch" });
+});
+
+test("restart reads a garbled from out of triage.json: the card says From script, never the command bar", () => {
+  const store = new Store(":memory:");
+  const job: Job = { id: "job_tri_restart_badfrom", kind: "triage", name: "chat", title: "x", surface: "headless", status: "running", tail: [], createdAt: new Date().toISOString() };
+  store.putJob(job);
+  writeFileSync(resolve(jobDir(job.id), "triage.json"), JSON.stringify({ text: "watch failed", mode: "chat", from: 42 }));
+  const hub = new Hub(store);
+  new Agents(hub, noCmux);
+  const [q] = hub.store.questions("open");
+  expect(q?.key).toBe(triageFailedKey("watch failed", "chat", "script"));
+  expect(q?.context).toStartWith("From script · ");
+  expect(triageFailedKey("watch failed\nfrom:script", "chat")).not.toBe(q?.key);
+});
+
+test("same words from the owner and a script: two cards, each labelled and retried as its own source", async () => {
+  const err = { ok: false, text: "", error: "quota exceeded" };
+  const words = "Dodo model watch failed";
+  const { hub, agents } = setup([err, err, err, err]);
+  await agents.triage(words);
+  await agents.triage(words, "chat", { from: "dodo-model-watch" });
+  await agents.triage(words, "chat", { from: "dodo-model-watch" });
+  await agents.triage(words);
+  const byKey = new Map(hub.store.questions("open").map((q) => [q.key, q]));
+  expect(byKey.size).toBe(2);
+  const mine = byKey.get(triageFailedKey(words, "chat"));
+  const script = byKey.get(triageFailedKey(words, "chat", "dodo-model-watch"));
+  expect(mine?.context).toBe("Command bar · quota exceeded. Failed 2 times. Your words are in the journal; nothing was acted on.");
+  expect(mine?.options[0]?.effect).toEqual({ type: "triage", text: words, mode: "chat" });
+  expect(script?.context).toBe("From dodo-model-watch · quota exceeded. Failed 2 times. Nothing was acted on.");
+  expect(script?.options[0]?.effect).toEqual({ type: "triage", text: words, mode: "chat", from: "dodo-model-watch" });
+});
+
+test("a script's triage asks a follow-up: the tap re-runs triage still from the script", async () => {
+  const ASK = JSON.stringify({ reply: "Want me to?", question: { prompt: "Send an agent?", options: ["Yes", "No"] } });
+  const { hub, agents } = setup([ok(ASK), { ok: false, text: "", error: "quota exceeded" }]);
+  await agents.triage("Dodo watch failed", "chat", { from: "dodo-model-watch" });
+  const [q] = hub.store.questions("open");
+  if (!q) throw new Error("no card");
+  await hub.answer(q.id, "o0");
+  for (let i = 0; i < 100 && !hub.store.questions("open").some((x) => x.key?.startsWith("triage-failed:")); i++) await Bun.sleep(5);
+  const failed = hub.store.questions("open").find((x) => x.key?.startsWith("triage-failed:"));
+  expect(failed?.context).toBe("From dodo-model-watch · quota exceeded. Nothing was acted on.");
+});
+
+test("a script's Retry explains itself as the script's words", () => {
+  expect(explainOption({ label: "Retry", effect: { type: "triage", text: "x", mode: "chat", from: "x.sh" } })).toContain("Reads the words x.sh sent again");
+  expect(explainOption({ label: "Retry", effect: { type: "triage", text: "x", mode: "chat" } })).toContain("as if typed in the command bar");
+});
+
+test("sayFrom: none is the owner; a blank or odd name is still a script; non-strings throw", () => {
+  expect(sayFrom(undefined)).toBeUndefined();
+  expect(sayFrom(null)).toBeUndefined();
+  expect(sayFrom("")).toBeUndefined();
+  expect(sayFrom("  ")).toBe("script");
+  expect(sayFrom("dodo model watch!")).toBe("dodo-model-watch");
+  expect(() => sayFrom(3)).toThrow("from must be a script name");
 });
