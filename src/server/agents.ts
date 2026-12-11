@@ -153,6 +153,8 @@ interface Running {
   /** cmux: `cmux tree` snapshots in a row that didn't list the job's workspace, and when the first of them was taken (see WORKSPACE_GONE_MIN_MS). */
   missing?: number;
   missingAt?: number;
+  /** Beacon `at` of the last blocked state acted on (Job.blockedAt), so the same prompt never counts twice. */
+  blockAt?: string;
 }
 
 export interface TriageResult {
@@ -576,6 +578,13 @@ export class Agents implements Dispatcher {
 
   private newJob(kind: JobKind, name: string, title: string, surface: Job["surface"], itemId?: string, extra: Partial<Job> = {}): Job {
     return this.hub.putJob({ id: newId("job"), kind, name, title, surface, status: "queued", itemId, tail: [], createdAt: nowIso(), ...extra });
+  }
+
+  /** The session opened a prompt (pi waits on the owner): mark the job blocked from that time, and say so once. */
+  private blocked(id: string, job: Job, b: { at?: string }) {
+    this.patch(id, { status: "blocked", blockedAt: beaconBlockedAt(b, job), tail: [...job.tail, "⏸ waiting for you in cmux"].slice(-12) });
+    this.hub.emit({ type: "notify", data: { title: "Agent needs you", body: job.title } });
+    cmux.notify(job.workspace, "Work HQ", `Waiting for you: ${job.title}`);
   }
 
   private patch(id: string, p: Partial<Job>) {
@@ -1063,13 +1072,21 @@ export class Agents implements Dispatcher {
       if (b.state !== "idle" || (r.errored && b.seq !== r.errored.seq)) r.errored = undefined;
       if (b.state === "working" && job.status !== "running") {
         r.seenWork = true;
-        this.patch(id, { status: "running" });
+        this.patch(id, { status: "running", blockedAt: undefined });
       } else if (b.state === "working") {
         r.seenWork = true;
+      } else if (b.state === "blocked" && job.status === "blocked" && !job.blockedAt) {
+        // Blocked before blockedAt existed: date the wait it was already announced for, quietly.
+        r.blockAt = b.at;
+        this.patch(id, { blockedAt: beaconBlockedAt(b, job) });
+      } else if (b.state === "blocked" && job.status === "blocked" && b.at !== r.blockAt && newerBlock(b, job)) {
+        // A newer prompt than the one blockedAt dates (pi wrote working, then blocked, between two polls): a new wait.
+        // r.blockAt: the beacon time already acted on, so a skewed (future) one isn't taken for a new prompt later.
+        r.blockAt = b.at;
+        this.blocked(id, job, b);
       } else if (b.state === "blocked" && job.status !== "blocked") {
-        this.patch(id, { status: "blocked", tail: [...job.tail, "⏸ waiting for you in cmux"].slice(-12) });
-        this.hub.emit({ type: "notify", data: { title: "Agent needs you", body: job.title } });
-        cmux.notify(job.workspace, "Work HQ", `Waiting for you: ${job.title}`);
+        r.blockAt = b.at;
+        this.blocked(id, job, b);
       } else if (
         b.state === "idle" && b.seq >= 1 && (r.seenWork || job.status === "running") &&
         b.outcome === "error" && isRateLimited(b.detail) && (r.rateRetries ?? 0) < config.pi.rateLimitRetries && job.workspace
@@ -2194,6 +2211,32 @@ export class Agents implements Dispatcher {
     const job = this.hub.store.job(jobId);
     return job?.workspace ? cmux.focusWorkspace(job.workspace) : false;
   }
+}
+
+/**
+ * When a blocked beacon's wait began, for Job.blockedAt (the prompter's "Agent waiting on you" card counts work hours
+ * from it): the beacon's own time, so a block written while the server was down counts from when it happened.
+ * Otherwise it's now: when the time is missing, in the future, or before this run started (a leftover beacon).
+ */
+function beaconBlockedAt(b: { at?: string }, job: Job): string {
+  const at = beaconTime(b, job);
+  return at === undefined ? nowIso() : new Date(at).toISOString();
+}
+
+/** The beacon's time, if it's a usable one: parseable, not in the future, not before this run started. */
+function beaconTime(b: { at?: string }, job: Job): number | undefined {
+  const at = Date.parse(b.at ?? "");
+  const floor = [job.startedAt, job.createdAt].map((t) => Date.parse(t ?? "")).find(Number.isFinite);
+  if (!Number.isFinite(at) || at > Date.now()) return undefined;
+  // No usable start to check against: a leftover beacon can't be told apart, so don't trust its time.
+  if (floor === undefined || at < floor) return undefined;
+  return at;
+}
+
+/** A blocked beacon whose usable time is later than the job's blockedAt: pi opened another prompt since. */
+function newerBlock(b: { at?: string }, job: Job): boolean {
+  const at = beaconTime(b, job);
+  return at !== undefined && Boolean(job.blockedAt) && at > Date.parse(job.blockedAt!);
 }
 
 const ACTION_LABEL: Record<ActionKind, string> = {

@@ -65,6 +65,7 @@ function effectLine(e: Effect, q?: Question): string {
     case "flushJournal": return "Saves today's journal to memory now";
     case "sweep": return `Runs the ${e.name} sweep now (a read-only agent)`;
     case "focusSession": return `Switches to the agent's cmux session${e.keep ? ". The card stays open" : ""}`;
+    case "stopJob": return "Stops the agent and closes its cmux tab. Anything it already did stays done";
     case "multi": {
       // A batch card's "Mark all 7 done": one line for N status changes, not seven.
       const st = e.effects.filter((x): x is Extract<Effect, { type: "status" }> => x.type === "status");

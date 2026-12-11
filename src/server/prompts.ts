@@ -282,7 +282,7 @@ export interface BossCard {
 
 /** A live job that claims to be waiting for the owner (or running), with its cmux beacon. */
 export interface BossSession {
-  job: Pick<Job, "id" | "title" | "status" | "startedAt" | "workspace">;
+  job: Pick<Job, "id" | "title" | "status" | "startedAt" | "workspace" | "blockedAt">;
   statusFile: string;
 }
 
@@ -300,7 +300,7 @@ export function bossPrompt(jobId: string, cards: BossCard[], sessions: BossSessi
       .filter(Boolean)
       .join("\n");
   const session = (s: BossSession) =>
-    `- ${s.job.id} \u00b7 ${s.job.status} since ${s.job.startedAt?.slice(0, 16).replace("T", " ") ?? "?"}Z \u00b7 ${s.job.title}\n  status file: ${s.statusFile}`;
+    `- ${s.job.id} \u00b7 ${s.job.status} since ${(s.job.status === "blocked" ? (s.job.blockedAt ?? s.job.startedAt) : s.job.startedAt)?.slice(0, 16).replace("T", " ") ?? "?"}Z \u00b7 ${s.job.title}\n  status file: ${s.statusFile}`;
   return `You are the Work HQ boss agent for ${OWNER_INTRO}. They clicked "Boss check" in their dashboard.
 ${watched ? "They may be watching this session." : "This run is headless: nobody sees it until your report."}
 
@@ -490,6 +490,8 @@ export function notePrompt(q: Question, it: Item | undefined, note: string, ctx:
     : e.type === "when" ? "schedule at a time they name"
     : e.type === "snooze" ? `ask again in ${e.minutes} min`
     : e.type === "open" ? "open a link (not an answer)"
+    : e.type === "focusSession" ? (e.keep ? "switch to the agent's tab (not an answer)" : "switch to the agent's tab")
+    : e.type === "stopJob" ? "stop that agent and close its tab: only when the note plainly says to stop or kill it"
     : e.type === "multi" ? e.effects.map(effect).join(" + ")
     : e.type === "prepMeetings" ? "send a prep agent for each meeting the note names (or all, if it says all)"
     : e.type === "donePicks" ? "mark done each item the note names (or all, if it says all)"

@@ -119,6 +119,7 @@ and cheap to run every 30 seconds. The model decides what things *mean*. The rul
 | **Today's unrecorded meetings** | with the wrap-up, if meetings with others ended and no notes turned up | "anything come out of them?" — one card, not one per meeting |
 | **State unknown** | your notes admit they don't know | max 3 open |
 | **Still on it?** | an item on *doing* with no agent running and no open card, quiet for 4 work hours | Done / Waiting / Today / Drop; at most daily per item, max 3 open |
+| **Agent waiting on you** | an agent in a cmux tab has waited on your answer for 4 work hours | Open its tab / Stop it / Later; one card per wait, max 2 open |
 | **Still waiting** | waiting on someone for > 3 days | |
 | **Stale proposals** | proposed items nobody touched in 14 days (no status call, owner note, job or earlier keep; a later slot or a kill date keeps one off) | one card, at most once per 20 h: tick the ones to retire (dropped), the rest stay proposed and off the card for 14 days. Nothing is dropped without a tap |
 | **Draft ready** | an agent finished text you asked to see first (a summary to post, a message, a runbook) | the full text on the card: Posted it / Keep for later / Not needed (only Keep while a next step is armed or its card is open); type a note to have it changed |

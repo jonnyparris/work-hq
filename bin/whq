@@ -30,7 +30,7 @@ raw=sys.stdin.read(); print(raw.rstrip())
 try: qs=json.loads(raw).get("questions") or []
 except Exception: qs=[]
 for q in qs:
-  print(("Asked: " if q["asked"] else "Not asked (same question already open, or answered with once): ")+q["prompt"])
+  print(("Asked: " if q["asked"] else ("Not asked ("+q["folded"]+"): ") if q.get("folded") else "Not asked (same question already open, or answered with once): ")+q["prompt"])
   for o in q["options"]: print("  "+o)
 if any(" noop " in o for q in qs for o in q["options"]): print("A noop button does nothing when tapped. If that is wrong, re-report with an explicit status/action.")
 if any(o.endswith("(no agent starts)") for q in qs for o in q["options"]): print("A button that approves work but only sets a status starts no agent. Re-report it with action \"work\" and a note, under a new key.")

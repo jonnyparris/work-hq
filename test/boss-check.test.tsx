@@ -111,6 +111,13 @@ test("bossCards ignores closed cards and non-agent keys", () => {
 test("bossPrompt lists sessions with their status file", () => {
   const p = bossPrompt("job_b", [], [{ job: { id: "job_s", title: "Reply · X", status: "blocked", startedAt: "2026-10-23T19:50:17.108Z" }, statusFile: "/tmp/s.json" }]);
   expect(p).toContain("job_s · blocked since 2026-10-23 19:50Z · Reply · X");
+  // A blocked session's age is its wait (blockedAt), not its run; a running one ignores a stale blockedAt.
+  const w = bossPrompt("job_b", [], [
+    { job: { id: "job_w", title: "W", status: "blocked", startedAt: "2026-10-23T19:50:00Z", blockedAt: "2026-10-23T21:05:00Z" }, statusFile: "/tmp/w.json" },
+    { job: { id: "job_r", title: "R", status: "running", startedAt: "2026-10-23T19:50:00Z", blockedAt: "2026-10-23T21:05:00Z" }, statusFile: "/tmp/r.json" },
+  ]);
+  expect(w).toContain("job_w · blocked since 2026-10-23 21:05Z");
+  expect(w).toContain("job_r · running since 2026-10-23 19:50Z");
   expect(p).toContain("status file: /tmp/s.json");
   expect(p).toContain("They may be watching this session.");
   expect(bossPrompt("job_b", [], [], false)).toContain("This run is headless");

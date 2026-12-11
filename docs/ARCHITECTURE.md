@@ -260,6 +260,13 @@ told apart, and slash or dot dates (`2026/10/19`) aren't full dates. Accents are
   items and manual adds are never merged.
 - After each memory import, `dedupeExisting` merges duplicates that already exist. It only ever drops
   the copy you haven't confirmed.
+- Agent cards too: a job report's question under a new key whose prompt passes `sameWork` against an open
+  "Agent asks" card from the last 24 h folds into that card. Same item only, or both item-less: the card's buttons
+  act on its own item, so folding another item's ask would leave that item unanswered. (11-20's three repo
+  cards sat on duplicate items, and their long prompts don't pass `sameWork` anyway: this fold doesn't catch them.)
+  A folded ask raises no card; the journal says `Folded card …` and `whq report` prints `Not asked (same as the open
+  card …)` with that card's buttons. `once` asks never fold (once is keyed, and a fold leaves no row under the key),
+  nor do asks about a closed item: those get their own card as before. Your own cards and "Agent finished" cards never absorb an ask.
 
 Paths are config: `memory.todosPath`, `memory.proposalsDir`, `memory.learnProposalsPath`, `memory.journalPath`. No memory
 server? Work HQ still runs; you just lose import and the flush.
@@ -281,6 +288,7 @@ server? Work HQ still runs; you just lose import and the flush.
 | Today's unrecorded meetings | with Wrap up (weekday, from 90 min before the end of the day): today's attended meetings with others that ended (60 min ago when the transcript sweep runs) and that no scan read; one card per day (`reviews:eod:<date>`, its list in kv under the same key; the day's running list in kv `unrecordedMeetings`); words dictated on the meeting's row keep it off (kv `reviewedEvents`); a meeting out-of-office time covers start to end (back-to-back blocks as one) stays off both cards, and a block the sweep reports later takes it off open ones (`hub.missedAway`, `setAway`); a scan that closes it lets it come back for a later meeting, an answer doesn't; an open card picks up later meetings, a scan takes them off. At rollover, meetings it never got an answer for (still open, or ended after it was answered) go to the next morning's Yesterday's meetings card (`reviews:<date>`). Replaced one "X just ended" card per meeting (11-09..11-12: 6 of 7 answered were "Nothing new", none typed) | 70 |
 | Capture triage | new transcript item | 65 |
 | Still on it? | `doing`, no live job, no open card for the item, 4 work hours (weekdays, `sweeps.workHours`) since its last update / job finish / answered card; 24 h cooldown; expires when it leaves `doing` or a job starts | 62 (max 3 open) |
+| Agent waiting | a cmux action job `blocked` (pi waiting on you) for 4 work hours since `Job.blockedAt` (the beacon's time; until a poll dates a job blocked before the field existed, its start), on an open item; key `blocked:<job>:<since>`, so one card per wait; Open its tab (keeps the card) / Stop it / Later (4 h snooze); 24 h cooldown; expires when the job runs, ends or blocks anew; own slots like proposals (never needs or spends the 14 budget, so it adds up to 2 cards past it); never folded onto the stale card; no new one while away | 70 (max 2 open) |
 | State unknown | memory admits it doesn't know | 60 (max 3 open) |
 | PR / MR merged · Ticket done (batched) | waiting items whose MRs all merged and JIRA tickets are all done (`jira-state.ts`: REST + cloudflared token, 30 min cache; a failed lookup is unknown, never done); one card, ≤ once per 20 h; "Keep waiting" stops it re-listing them | 55 |
 | Still waiting | waiting > 3 days | 50 |
@@ -314,7 +322,7 @@ Back restores the queue as it was shown before the last move (Next, a queue chip
 included. Cards that arrived since go behind it, and steps that would show the same card are passed over. Rules in
 `src/shared/skip.ts`; `src/web/main.tsx` keeps them per tab in sessionStorage (`whq:nav`, one key).
 
-Total open questions are capped at 14 so it asks rather than nags. Deferred questions (see below) don't count
+Open questions have a soft budget of 14 so it asks rather than nags (proposal and "Agent waiting" cards have their own slots). Deferred questions (see below) don't count
 against the 14, but still count against their own kind's cap.
 
 ### Clear the deck (batch triage)

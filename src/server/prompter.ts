@@ -71,7 +71,7 @@ export function dueHoldFor(blocks: AwayBlock[], slot: string, now: Date): { unti
 export const NOTES_WINDOWS_MIN: ReadonlyArray<readonly [number, number]> = [[10, 25], [45, REVIEW_HOLD_MIN]];
 
 /** Caps so the app asks, rather than nags. */
-const CAP = { state: 3, doing: 3, kill: 3, proposal: 2, post: 2, inbox: 6, waiting: 2, total: 14 };
+const CAP = { state: 3, doing: 3, blocked: 2, kill: 3, proposal: 2, post: 2, inbox: 6, waiting: 2, total: 14 };
 
 const nameTokens = (s: string) => s.toLowerCase().split("@")[0]!.split(/[\s._-]+/).filter(Boolean);
 
@@ -104,6 +104,14 @@ export function workMsBetween(from: Date, to: Date, hours: [number, number] = co
 
 /** A `doing` item with no live job and nothing asked gets "Still on it?" after this much work time. */
 export const DOING_IDLE_MS = 4 * 3600_000;
+
+/** A cmux agent `blocked` (waiting on the owner) this much work time gets "Agent waiting on you". */
+export const BLOCKED_IDLE_MS = 4 * 3600_000;
+/** When the job's current wait began. No blockedAt yet (blocked before it existed, until the next poll dates it from the
+ *  beacon): from its start, since it can't have blocked earlier. */
+const blockedSince = (j: Job) => j.blockedAt ?? j.startedAt ?? j.createdAt;
+/** One card per wait: a job that runs and blocks again is a new wait, with its own card and cooldown. */
+export const blockedKey = (j: Job) => `blocked:${j.id}:${blockedSince(j)}`;
 
 export function atLocal(hours: number, minutes = 0, dayOffset = 0, from = new Date()) {
   const d = new Date(from);
@@ -303,7 +311,8 @@ export class Prompter {
     const workday = isWorkday(now);
     const today = localDate(now);
     const away = this.hub.awayAt(now);
-    let budget = CAP.total - open.filter((q) => !deferred(q, now) && !isProposalCard(q) && !isStale(q, old)).length;
+    // "Agent waiting" cards (5c) have their own slots too (CAP.blocked): they neither need nor spend the budget.
+    let budget = CAP.total - open.filter((q) => !deferred(q, now) && !isProposalCard(q) && !isStale(q, old) && !q.key.startsWith("blocked:")).length;
     // Before the fold: a day rollover hands yesterday's unanswered meetings to the morning card.
     const pending = this.unrecordedMeetings(now, stale);
     this.foldReviews(stale, now);
@@ -491,8 +500,7 @@ export class Prompter {
       if (asked) slots--;
     }
 
-    if (budget <= 0) return;
-
+    // Steps 5 and 5b stop on a spent budget themselves; 5c doesn't need one, so the early return waits until after it.
     // 5. Inbox triage — captured but nobody's decided what it is.
     const inbox = items
       .filter((i) => i.status === "inbox")
@@ -559,6 +567,33 @@ export class Prompter {
       )
         budget--;
     }
+
+    // 5c. A cmux agent waiting on you (pi has a question open) for 4 work hours. `blocked` counts as busy above, so
+    // no other card asks about its item, and the only nudge was a passing notify when it blocked. 12-09..12-11 two
+    // jobs sat blocked 30+ hours with no card. Own slots (CAP.blocked), like proposals: it never needs or spends the total
+    // budget, so it asks on a full board (12-11: 26 open cards, a budget gate kept it away) and takes no slot from
+    // another card. No new one while you're out of office.
+    for (const { job, since } of this.longBlocked(items, now)) {
+      if (away || openCount("state", (q) => q.key.startsWith("blocked:")) >= CAP.blocked) break;
+      const s = new Date(since);
+      this.ask({
+        kind: "state",
+        itemId: job.itemId,
+        key: blockedKey(job),
+        badge: "Agent waiting",
+        priority: 70,
+        prompt: `Agent waiting on you: ${job.title}`,
+        context: `Waiting for your answer in its cmux tab since ${s.toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}.`,
+        options: [
+          opt("open", "Open its tab", { type: "focusSession", keep: true, jobId: job.id }, "primary"),
+          opt("stop", "Stop it", { type: "stopJob", jobId: job.id }, "danger"),
+          opt("later", "Later", { type: "snooze", minutes: 4 * 60 }),
+        ],
+        cooldownMin: 24 * 60,
+      });
+    }
+
+    if (budget <= 0) return;
 
     // 6. Kill dates from the reflection — keep or kill.
     const openKeys = new Set(open.map((q) => q.key));
@@ -734,6 +769,24 @@ export class Prompter {
       if (workMsBetween(new Date(since), now) >= DOING_IDLE_MS) out.push({ item, since, job });
     }
     return out.sort((a, b) => a.since.localeCompare(b.since));
+  }
+
+  /**
+   * cmux action jobs blocked for BLOCKED_IDLE_MS of work time, on an open item, oldest first.
+   */
+  private longBlocked(items: Item[], now: Date) {
+    const open = new Set(items.filter(isOpen).map((i) => i.id));
+    return this.hub.store
+      .liveJobs()
+      .filter((j) => j.status === "blocked" && j.kind === "action" && j.surface === "cmux" && j.itemId && open.has(j.itemId))
+      .map((job) => ({ job, since: blockedSince(job) }))
+      .filter(({ since }) => workMsBetween(new Date(since), now) >= BLOCKED_IDLE_MS)
+      .sort((a, b) => a.since.localeCompare(b.since));
+  }
+
+  private stillBlocked(key: string) {
+    const job = this.hub.store.job(key.split(":")[1] ?? "");
+    return job?.status === "blocked" && blockedKey(job) === key;
   }
 
   private askCoachMove(now: Date, open: Question[]) {
@@ -1331,6 +1384,9 @@ export class Prompter {
       else if (q.key.startsWith("kill:") && it && q.key !== `kill:${it.id}:${it.signals?.killDate}`) this.hub.expireQuestion(q.id, "kill date moved");
       // "Still on it?" once it's off `doing` (answered elsewhere, re-dispatched) or an agent picked it up again.
       else if (q.key.startsWith("doing:") && it && (it.status !== "doing" || this.hub.store.liveJobs().some((j) => j.itemId === it.id))) this.hub.expireQuestion(q.id, "moved on");
+      // "Agent waiting on you" once that agent runs again, finishes or is stopped.
+      // Blocked again since (a new blockedAt): this card is for the old wait, the next tick asks about the new one.
+      else if (q.key.startsWith("blocked:") && !this.stillBlocked(q.key)) this.hub.expireQuestion(q.id, "moved on");
       // The one-item merged card is that item's card now (it blocks its other prompts): gone once it's off `waiting`.
       else if (q.key === MERGED_KEY && it && it.status !== "waiting") this.hub.expireQuestion(q.id, "moved on");
       else if (q.key === RECHECK_KEY) this.pruneRecheck(q, byId);
@@ -1657,7 +1713,9 @@ const PROPOSAL_YIELD_WORKDAYS = 2;
 /** A proposal card answered or yielded isn't asked again for this long. */
 const PROPOSAL_COOLDOWN_MIN = 5 * 24 * 60;
 /** Older than STALE_WORKDAYS, and not a card with its own slots, the stale card itself or the stale-proposals card. */
-const isStale = (q: Pick<Question, "key" | "createdAt">, before: number) => q.key !== STALE_KEY && !isStaleProposedCard(q) && !isProposalCard(q) && Date.parse(q.createdAt) < before;
+// "Agent waiting" cards stay off it: their own slots, and an agent still holding a session isn't stale.
+const isStale = (q: Pick<Question, "key" | "createdAt">, before: number) =>
+  q.key !== STALE_KEY && !isStaleProposedCard(q) && !isProposalCard(q) && !q.key.startsWith("blocked:") && Date.parse(q.createdAt) < before;
 
 /** The stale card lists the oldest this many; the rest join as those close. */
 const STALE_PICKS = 20;

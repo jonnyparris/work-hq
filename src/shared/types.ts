@@ -249,7 +249,9 @@ export type Effect =
    * Focus the cmux session of the question's item's latest job; toast if it was closed. `keep`: the card stays
    * open, like `open` with keep — looking at the session isn't an answer (10-19: the after-card closed, item stuck on doing).
    */
-  | { type: "focusSession"; keep?: boolean }
+  | { type: "focusSession"; keep?: boolean; /** this job's session, not the item's latest */ jobId?: string }
+  /** Stop a live agent (Agents panel "Stop"): kill it and close its cmux workspace. */
+  | { type: "stopJob"; jobId: string }
   | { type: "multi"; effects: Effect[] };
 
 export interface Question {
@@ -351,6 +353,9 @@ export interface Job {
   takeoverOf?: string;
   createdAt: string;
   startedAt?: string;
+  /** cmux jobs: when it last went `blocked` (waiting for the owner), from the beacon's time. pollCmux clears it when
+   *  the beacon reads working again; read only while status is `blocked`. */
+  blockedAt?: string;
   finishedAt?: string;
 }
 

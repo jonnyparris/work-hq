@@ -16,7 +16,7 @@ import { asksForIdeas, IDEA_CAP } from "../shared/ideas.ts";
 import { isBackground, isQuestion } from "../shared/question.ts";
 import { config, memoryOn } from "./config.ts";
 import { newId, nowIso, type Store } from "./db.ts";
-import { findTwin, isOpen } from "./dedupe.ts";
+import { findTwin, isOpen, sameWork } from "./dedupe.ts";
 import { LoadLog, loadNow } from "./load.ts";
 import { stoppedJobNote } from "./prompts.ts";
 import { holdsDone, parseNextStep } from "./next-step.ts";
@@ -79,6 +79,8 @@ export interface Dispatcher {
   sweep?(name: "transcripts" | "calendar", opts?: { since?: string }): Promise<unknown>;
   /** Focus a job's cmux workspace. */
   focus?(jobId: string): unknown;
+  /** Stop a live job (kill it, close its cmux workspace). */
+  cancel?(jobId: string): unknown;
 }
 
 /** Context an effect needs from the tap beyond the note: the plan card's picked items, the prep card's ticked meetings. */
@@ -385,6 +387,21 @@ export class Hub {
     console.warn(`[work-hq] dead button on ${q.key}: ${labels} has a noop effect`);
     this.journal(`Dead button: ${labels} on “${q.prompt.slice(0, 120)}” does nothing when tapped (${q.key})`, { itemId: q.itemId, questionId: q.id, who: "hq" });
     this.toast(`Dead button: ${labels} on the new card does nothing when tapped. Answer it another way.`, "warn");
+  }
+
+  /**
+   * An open "Agent asks" card from the last 24 h asking what `prompt` asks, under another key. 11-20 three agents put
+   * one repo question on three cards and got three opposite answers within 13 s. Agent cards only: the owner's own
+   * cards and "Agent finished" ones don't absorb an ask. Same item only (or both item-less): the card's buttons act
+   * on its own item, so folding another item's ask would leave that item unanswered.
+   */
+  private agentTwin(prompt: unknown, itemId: string | undefined): Question | undefined {
+    if (typeof prompt !== "string") return undefined;
+    const since = Date.now() - 86400_000;
+    return this.store
+      .questions("open")
+      .filter((o) => o.badge === AGENT_ASKS && o.itemId === itemId && typeof o.prompt === "string" && Date.parse(o.createdAt) >= since && sameWork(prompt, o.prompt))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
   }
 
   /** The card on `key` was answered or closed less than `cooldownMin` ago, so ask() won't ask it now. */
@@ -1002,9 +1019,23 @@ export class Hub {
         void this.dispatcher?.sweep?.(effect.name, effect.since ? { since: effect.since } : undefined)?.catch((e) => this.toast(`Sweep failed: ${errText(e)}`, "warn"));
         if (q && !itemId) answerLine();
         break;
+      case "stopJob": {
+        const job = this.store.job(effect.jobId);
+        if (job && ["queued", "running", "blocked"].includes(job.status) && !this.dispatcher?.cancel) {
+          this.toast("Couldn't stop it from here: use Stop in the Agents panel.", "warn");
+          if (q) this.reopen(q, 0);
+        }
+        else if (job && ["queued", "running", "blocked"].includes(job.status)) {
+          this.dispatcher!.cancel!(job.id);
+          this.journal(`Stopped agent: ${job.title}`, { itemId: job.itemId, who: "you" });
+          journaled = true;
+        } else this.toast("That agent had already stopped.", "info");
+        if (q && !itemId) answerLine();
+        break;
+      }
       case "focusSession": {
-        const job = itemId ? this.store.jobs(100).find((j) => j.itemId === itemId && j.workspace) : undefined;
-        if (job) this.dispatcher?.focus?.(job.id);
+        const job = effect.jobId ? this.store.job(effect.jobId) : itemId ? this.store.jobs(100).find((j) => j.itemId === itemId && j.workspace) : undefined;
+        if (job?.workspace) this.dispatcher?.focus?.(job.id);
         else this.toast("That session was closed after sitting idle. `pi --resume` in your workspace brings it back.", "warn");
         if (effect.keep && q) this.reopen(q, 0);
         else if (q && !itemId) answerLine();
@@ -1738,7 +1769,7 @@ export class Hub {
   ingestReport(r: AgentReport, fallbackSource: Item["source"]["type"] = "agent") {
     const job = r.jobId ? this.store.job(r.jobId) : undefined;
     const created: Item[] = [];
-    const asked: Array<{ prompt: string; asked: boolean; options: string[] }> = [];
+    const asked: Array<{ prompt: string; asked: boolean; options: string[]; folded?: string }> = [];
     // Action agents filed an idea for nearly every passing thought (81 on 10-21, against 1-9 a day a week
     // before). Past IDEA_CAP new ideas per job, fold the rest into the job summary, unless the dispatch note asked for ideas.
     const capIdeas = job?.kind === "action" && !asksForIdeas(job.note);
@@ -1824,6 +1855,18 @@ export class Hub {
       const kept = this.store.openQuestionByKey(q.key ?? `agent:${hash(q.prompt)}`);
       const replaced = Boolean(job && itemId && kept?.askedClosed && kept.itemId !== itemId);
       if (replaced) this.expireQuestion(kept!.id, "asked about another item");
+      // Another key, same question: one card, so two taps can't give two agents opposite answers.
+      // Not `once` asks: once is keyed (lastAnswered), and a folded ask leaves no row under its key. Not an ask about a
+      // closed item either: the open twin isn't tagged askedClosed, so the next tick would expire it as moot.
+      const twin = job && !kept && !q.once && !askedClosed.askedClosed ? this.agentTwin(q.prompt, itemId) : undefined;
+      if (twin) {
+        askedCards.push(twin);
+        // The owner sees the twin's buttons, not this report's: echo them so the agent knows what a tap will do.
+        const stalled = new Set(stallsOptions(twin).map((o) => o.id));
+        asked.push({ prompt: q.prompt, asked: false, options: twin.options.map((o) => `${o.label} → ${effectText(o.effect)}${stalled.has(o.id) ? STALLS : ""}`), folded: `same as the open card “${twin.prompt.slice(0, 160)}”` });
+        this.journal(`Folded card: “${q.prompt.slice(0, 120)}” into “${twin.prompt.slice(0, 120)}”`, { itemId: twin.itemId, questionId: twin.id, who: "hq" });
+        continue;
+      }
       const made = this.ask({
         ...askedClosed,
         kind: "open",
@@ -1938,6 +1981,7 @@ export function effectText(e: Effect): string {
     case "flushJournal": return "save the journal to memory";
     case "sweep": return `run the ${e.name} sweep`;
     case "focusSession": return "focus the agent session";
+    case "stopJob": return `stop agent ${e.jobId}`;
     case "multi": return e.effects.map(effectText).join(" + ");
   }
 }
