@@ -16,7 +16,8 @@ import { asksForIdeas, IDEA_CAP } from "../shared/ideas.ts";
 import { isBackground, isQuestion } from "../shared/question.ts";
 import { config, memoryOn } from "./config.ts";
 import { newId, nowIso, type Store } from "./db.ts";
-import { findTwin, isOpen, sameWork } from "./dedupe.ts";
+import { dedupeEligible, findTwin, isOpen, sameWork } from "./dedupe.ts";
+import { STALE_PROPOSED_DAYS } from "./stale-proposals.ts";
 import { LoadLog, loadNow } from "./load.ts";
 import { stoppedJobNote } from "./prompts.ts";
 import { holdsDone, parseNextStep } from "./next-step.ts";
@@ -227,29 +228,62 @@ export class Hub {
   /**
    * Merge duplicates that already exist (from before this check, or two sources racing).
    * Keeps the one the owner touched (else the older), drops the other as a duplicate, and
-   * points the dropped one's key at the keeper so it can't come back.
+   * points the dropped one's key at the keeper so it can't come back. Skips what spareFromMerge spares (a live job,
+   * a fresh keep).
    */
   dedupeExisting(now = Date.now()) {
     const all = this.store.items();
     const open = all.filter((i) => isOpen(i) && !i.confirmedAt);
+    const spare = this.spareFromMerge(now);
     let merged = 0;
     for (const dup of open) {
       const cur = this.store.item(dup.id);
-      if (!cur || !isOpen(cur)) continue;
+      if (!cur || !isOpen(cur) || spare(cur)) continue;
       const others = this.store.items().filter((i) => i.id !== dup.id);
       const twin = findTwin(cur.title, cur.source.type, others, now);
       if (!twin) continue;
       // Two unconfirmed open ones: keep the older.
       if (isOpen(twin) && !twin.confirmedAt && (cur.createdAt < twin.createdAt || (cur.createdAt === twin.createdAt && cur.id < twin.id))) continue;
-      if (cur.source.key) this.store.aliasKey(cur.source.key, twin.id);
-      for (const k of this.store.aliasesFor(cur.id)) this.store.aliasKey(k, twin.id);
-      this.absorb(twin, cur);
-      this.updateItem(cur.id, { status: "dropped" });
-      this.closeQuestionsFor(cur.id, "duplicate");
-      this.journal(`Merged duplicate: “${cur.title}” → ${twin.title}${isOpen(twin) ? "" : ` (you ${twin.status === "done" ? "finished" : "dropped"} it ${twin.updatedAt.slice(5, 10)})`}`, { itemId: twin.id, who: "hq" });
+      this.mergeDuplicate(cur, twin);
       merged++;
     }
     return merged;
+  }
+
+  /**
+   * Open items no duplicate merge drops: one a live agent job is on (bulkItems and retirePicks skip those too), and one
+   * the owner kept in the last STALE_PROPOSED_DAYS (staleKeptAt: the stale card's or the pile's Keep; not confirmedAt on purpose).
+   */
+  private spareFromMerge(now = Date.now()) {
+    const busy = new Set(this.store.liveJobs().map((j) => j.itemId).filter(Boolean));
+    return (i: Item) => busy.has(i.id) || (Boolean(i.staleKeptAt) && now - Date.parse(i.staleKeptAt!) < STALE_PROPOSED_DAYS * 86400_000);
+  }
+
+  /** Drop `dup` into `twin`: its keys point at the twin, its links and people move over, its questions close. */
+  private mergeDuplicate(dup: Item, twin: Item, line?: string) {
+    if (dup.source.key) this.store.aliasKey(dup.source.key, twin.id);
+    for (const k of this.store.aliasesFor(dup.id)) this.store.aliasKey(k, twin.id);
+    this.absorb(twin, dup);
+    this.updateItem(dup.id, { status: "dropped" });
+    this.closeQuestionsFor(dup.id, "duplicate");
+    this.journal(line ?? `Merged duplicate: “${dup.title}” → ${twin.title}${isOpen(twin) ? "" : ` (${twin.status === "done" ? "finished" : "dropped"} ${twin.updatedAt.slice(5, 10)})`}`, { itemId: twin.id, who: "hq" });
+  }
+
+  /**
+   * The owner just killed `killed`: drop its open twins they never confirmed, now. dedupeExisting would, but only after
+   * the next memory import, and 11-20 asked a Learn twin 8 minutes after its sibling was killed.
+   */
+  private dropTwinsOf(id: string) {
+    const first = this.store.item(id);
+    if (!first || !dedupeEligible(first.source.type)) return;
+    const spare = this.spareFromMerge();
+    for (const cur of this.store.items()) {
+      if (cur.id === id || !isOpen(cur) || cur.confirmedAt || spare(cur)) continue;
+      // Re-read: each merge adds links and people to the killed item, and absorb works from the copy it's given.
+      const killed = this.store.item(id);
+      if (!killed) return;
+      if (findTwin(cur.title, cur.source.type, [killed])?.id === id) this.mergeDuplicate(cur, killed, `Dropped near-twin of what you killed: “${cur.title}” → ${killed.title}`);
+    }
   }
 
   updateItem(id: string, patch: Partial<Item>, opts: { quiet?: boolean } = {}): Item {
@@ -270,6 +304,9 @@ export class Hub {
     // Same for dropReason: it belongs to the drop it came with. Any later status write (a reopen, an agent's or a
     // dedupe drop that gives none) clears it; a quiet same-status re-import leaves it.
     if (cur.dropReason && patch.dropReason === undefined && (next.status !== cur.status || (!opts.quiet && patch.status !== undefined))) next.dropReason = null;
+    // killedAt ends on a status change (a reopen), or when the owner re-drops it as Not mine (setStatus passes null): an
+    // agent's later drop of a reopened item isn't the owner's kill, but an agent re-dropping a kill (the nightly curl) leaves it.
+    if (cur.killedAt && patch.killedAt === undefined && next.status !== cur.status) next.killedAt = null;
     this.store.putItem(next);
     this.emit({ type: "item", data: next });
     // A card kept for the close it was asked after (Question.askedClosed) belongs to that close: a reopen, or a later
@@ -290,14 +327,28 @@ export class Hub {
 
   /** A status change + journal line. `who` is who decided (the journal reads `you` as the owner's own words);
    *  `confirm` stamps confirmedAt (defaults to who === "you"; false leaves any earlier stamp alone). `extra` goes in
-   *  the same write (Checks.run stamps checkClosed this way). */
-  setStatus(id: string, status: ItemStatus, note?: string, who: JournalEntry["who"] = "you", confirm = who === "you", extra: Partial<Item> = {}) {
+   *  the same write (Checks.run stamps checkClosed this way). A drop by the owner is a kill (killedAt) unless it says
+   *  "Not mine" (dropReason notMine: real work, someone else's); `cascade: false` keeps the kill but
+   *  leaves its near-twins alone (a stale-card retire, where a kept row may be one). */
+  setStatus(
+    id: string, status: ItemStatus, note?: string, who: JournalEntry["who"] = "you", confirm = who === "you", extra: Partial<Item> = {},
+    opts: { cascade?: boolean } = {},
+  ) {
     // You're on it today: the kill date can wait until the next workday (it asks again then if it's still open).
     const keep = who === "you" && (status === "today" || status === "doing") ? this.killPatch(id, localDay(nextWorkdayAt(0))) : {};
-    const item = this.updateItem(id, { ...extra, ...keep, status, confirmedAt: confirm ? nowIso() : undefined });
+    // Only the Not mine button's reason. Typed words on a card without it are a plain drop here, as everywhere else
+    // (quickNote, the rejected-transcript list): guessing from free text misread "Drop it" + "Sofia's, not mine, kill it".
+    const notMine = extra.dropReason === "notMine";
+    const owner = status === "dropped" && who === "you" && confirm;
+    const kill = owner && !notMine;
+    const item = this.updateItem(id, { ...extra, ...keep, status, confirmedAt: confirm ? nowIso() : undefined, ...(kill ? { killedAt: nowIso() } : owner && notMine ? { killedAt: null } : {}) });
     this.journal(`${label(status)}: ${item.title}${note ? ` — ${note}` : ""}`, { itemId: id, who });
     // Anything open about this item is now moot.
     if (["done", "dropped"].includes(status)) this.closeQuestionsFor(id, `item ${status}`);
+    if (kill && opts.cascade !== false) {
+      this.dropTwinsOf(id);
+      return this.store.item(id) ?? item; // with the twins' links and people
+    }
     return item;
   }
 
@@ -943,7 +994,8 @@ export class Hub {
             continue;
           }
           if (dropSet.has(it.id)) {
-            this.setStatus(it.id, "dropped", "retired: stale proposal");
+            // Still the owner's "not wanted" (killedAt), but no near-twin cascade: a kept row later in the list may be one.
+            this.setStatus(it.id, "dropped", "retired: stale proposal", "you", true, {}, { cascade: false });
             retired.push(it.title);
           } else {
             // Not confirmedAt: memory-sync's retire() reads that as "the owner's call" and would never drop the item

@@ -77,6 +77,10 @@ export interface Item {
   /** Why it was dropped, when the owner said (the Captured card's two drop buttons). `notMine` = real, but someone
    *  else's: kept off the transcript sweep's rejected list. Null once a later status change leaves it stale. */
   dropReason?: DropReason | null;
+  /** When the owner dropped it themselves (setStatus, who "you"), except with the Not mine button (dropReason notMine;
+   *  typed words on a card without it are a plain drop). An agent's PATCH drop stamps confirmedAt but not this.
+   *  Near-twins match it more loosely (dedupe.ts sameWork `killed`). Null after a reopen or the owner's Not mine re-drop. */
+  killedAt?: string | null;
   /** Last time the owner confirmed the state themselves. The whole point of the app. */
   confirmedAt?: string;
   /** What the owner typed about it (plus Work HQ's replies and agents' notes, marked by `who`). Kept apart from

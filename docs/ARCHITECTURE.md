@@ -260,6 +260,16 @@ told apart, and slash or dot dates (`2026/10/19`) aren't full dates. Accents are
   items and manual adds are never merged.
 - After each memory import, `dedupeExisting` merges duplicates that already exist. It only ever drops
   the copy you haven't confirmed.
+- An item you kill (a drop by you, `setStatus` who `you`, stamps `killedAt`; not the "Not mine" button, which means real work,
+  someone else's; typed "not mine" on a card without that button is a plain drop, so a kill) also matches near-twins: 7+ shared words covering 75% of the shorter title, small numbers the same. The kill
+  drops its open, unconfirmed twins at once (journal: `Dropped near-twin of what you killed`), so one isn't asked before
+  the next import (11-20: asked 8 minutes after its sibling was killed). A stale-card retire counts as a kill but doesn't
+  cascade (a kept row may be a twin). Only your kills: a done item spawns follow-ups with the same words, and an agent's
+  PATCH drop isn't your call. The 12-11 live-DB replay counted every drop with confirmedAt (a superset of kills) and found
+  2 new matches, both true duplicates; loosening for all items would have made 3 false merges. Not backfilled: drops
+  before this change carry no `killedAt`, so they never get the loose rule. Merges (the cascade and `dedupeExisting`)
+  skip items with a live job or kept (`staleKeptAt`, the stale card's or the pile's Keep) in the last 14 days. An agent
+  re-dropping your kill keeps `killedAt`.
 - Agent cards too: a job report's question under a new key whose prompt passes `sameWork` against an open
   "Agent asks" card from the last 24 h folds into that card. Same item only, or both item-less: the card's buttons
   act on its own item, so folding another item's ask would leave that item unanswered. (11-20's three repo

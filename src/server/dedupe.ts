@@ -87,7 +87,13 @@ const disjoint = (a: Set<string>, b: Set<string>) => a.size > 0 && b.size > 0 &&
 /** Both name some, not the same ones. A superset differs too: "!286" vs "!286 and !290" may be new work. */
 const differ = (a: Set<string>, b: Set<string>) => a.size > 0 && b.size > 0 && !sameSet(a, b);
 
-export function sameWork(a: string, b: string): boolean {
+/**
+ * `killed`: b is an item the owner dropped themselves (Item.killedAt; not an agent's drop). Then a long title that holds most of b's words also matches (7+ shared
+ * words, 75% of the shorter title, small numbers the same): a near-twin of something they killed is wanted no more than the original. Only
+ * for drops: a done item spawns follow-ups with the same words ("drop the legacy table" done → "merge + deploy PR #20
+ * (drop legacy table)"), and the live-DB replay (12-11) found those at this same overlap.
+ */
+export function sameWork(a: string, b: string, opts: { killed?: boolean } = {}): boolean {
   const ra = refs(a);
   const rb = refs(b);
   // Different MR/PR numbers are different work even under one ticket key (ETI-1110 has 16 MRs).
@@ -116,7 +122,11 @@ export function sameWork(a: string, b: string): boolean {
   for (const t of A) if (B.has(t)) inter++;
   const dice = (2 * inter) / (A.size + B.size);
   const contained = inter / Math.min(A.size, B.size);
-  return (inter >= 4 && (dice >= 0.75 || (contained >= 0.9 && Math.min(A.size, B.size) >= 4))) || (!smallDiffer && inter >= 3 && dice >= 0.9);
+  return (
+    (inter >= 4 && (dice >= 0.75 || (contained >= 0.9 && Math.min(A.size, B.size) >= 4))) ||
+    (!smallDiffer && inter >= 3 && dice >= 0.9) ||
+    (Boolean(opts.killed) && !smallDiffer && inter >= 7 && contained >= 0.75)
+  );
 }
 
 const CLOSED_WINDOW_MS = 14 * 86400_000;
@@ -138,7 +148,7 @@ export function findTwin(title: string, source: Item["source"]["type"] | undefin
     if (!["done", "dropped"].includes(i.status)) return true;
     return allowClosed && Boolean(i.confirmedAt) && now - Date.parse(i.updatedAt) < CLOSED_WINDOW_MS;
   });
-  const hits = candidates.filter((i) => sameWork(title, i.title));
+  const hits = candidates.filter((i) => sameWork(title, i.title, { killed: i.status === "dropped" && Boolean(i.killedAt) }));
   // Prefer an open one, then the one the owner touched most recently.
   return hits.sort((a, b) => Number(isOpen(b)) - Number(isOpen(a)) || (b.confirmedAt ?? "").localeCompare(a.confirmedAt ?? "") || a.createdAt.localeCompare(b.createdAt))[0];
 }

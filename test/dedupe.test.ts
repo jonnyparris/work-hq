@@ -4,6 +4,7 @@ import { Store } from "../src/server/db.ts";
 import { sameWork } from "../src/server/dedupe.ts";
 import { Hub, meetingMatches } from "../src/server/hub.ts";
 import { Prompter } from "../src/server/prompter.ts";
+import { STALE_PROPOSED_KEY, sweepStaleProposals } from "../src/server/stale-proposals.ts";
 
 let hub: Hub;
 beforeEach(() => {
@@ -81,6 +82,23 @@ describe("sameWork", () => {
   ];
   for (const [a, b] of same) test(`same: ${a}`, () => expect(sameWork(a, b)).toBe(true));
   for (const [a, b] of different) test(`different: ${a}`, () => expect(sameWork(a, b)).toBe(false));
+
+  // 11-20: the killed item and its Learn twin share 7 words (dice 0.67, containment 0.78).
+  const killedTwin: [string, string] = ["Find out why the push gate let an unreviewed code push through in the attended nightly-reflect session", "auto-quality: find out why the push gate let pushes through unreviewed"];
+  test("a near-twin of a killed item matches only against the kill", () => {
+    expect(sameWork(...killedTwin)).toBe(false);
+    expect(sameWork(...killedTwin, { killed: true })).toBe(true);
+  });
+  test("killed: still needs 7 shared words and 75% of the shorter title", () => {
+    // Replay 12-11, a done item and its follow-up: 7 shared, containment 0.78. Fine as a non-kill.
+    expect(sameWork("Merge + deploy agent-memory-mcp PR #20 (drop legacy memories table) on/after 2026-10-26", "agent-memory-mcp: drop legacy `memories` table once the new index has been stable a week")).toBe(false);
+    // 6 shared words, all of the shorter title: under 7.
+    expect(sameWork("Find out why the push gate let reviews through on the weekend batch for nightly jobs", "push gate: find out why it let things through", { killed: true })).toBe(false);
+    // Different small numbers ("room 4" vs "room 12") keep the strict rule, as for 3-word matches.
+    expect(sameWork("Review room 4 access list alpha beta for Acme dashboard staging", "Review room 12 access list alpha for Acme dashboard staging before the launch on Friday with the team today urgent quarter planning", { killed: true })).toBe(false);
+    // The guards still win: different MR numbers.
+    expect(sameWork("Find out why the push gate let unreviewed !12 through in the attended nightly session", "find out why the push gate let unreviewed !13 through in nightly", { killed: true })).toBe(false);
+  });
 });
 
 describe("cross-source duplicates", () => {
@@ -133,6 +151,188 @@ describe("cross-source duplicates", () => {
     const a = hub.createItem({ title: "Q4 planning with Dana and Lee", status: "proposed", source: { type: "memory", key: "memory:a" } });
     const b = hub.createItem({ title: "Q4 planning with Dana and Lee", status: "today", source: { type: "manual" } });
     expect(b.id).not.toBe(a.id);
+  });
+
+  const [twinTitle, killedTitle] = ["Find out why the push gate let an unreviewed code push through in the attended nightly-reflect session", "auto-quality: find out why the push gate let pushes through unreviewed"];
+
+  test("killing an item drops its open near-twin proposal right away and closes its card (11-20)", () => {
+    const twin = hub.createItem({ title: twinTitle, status: "proposed", links: ["https://x.example/a"], source: { type: "memory", key: "memory:proposals:learn-push-gate" } });
+    const killed = hub.createItem({ title: killedTitle, status: "proposed", source: { type: "memory", key: "memory:proposals:auto-quality-push-gate" } });
+    expect(killed.id).not.toBe(twin.id); // not twins under the strict rule
+    hub.ask({ kind: "state", itemId: twin.id, key: `state:${twin.id}`, priority: 1, prompt: "x", options: [] });
+    hub.setStatus(killed.id, "dropped");
+    expect(hub.store.item(twin.id)?.status).toBe("dropped");
+    expect(hub.store.openQuestionByKey(`state:${twin.id}`)).toBeUndefined();
+    expect(hub.store.itemBySourceKey("memory:proposals:learn-push-gate")?.id).toBe(killed.id);
+    expect(hub.store.item(killed.id)?.links).toContain("https://x.example/a");
+    expect(hub.store.journal().some((j) => j.text.startsWith("Dropped near-twin of what you killed"))).toBe(true);
+    // And a re-import under a fresh key doesn't bring it back.
+    expect(hub.createItem({ title: twinTitle, status: "proposed", source: { type: "memory", key: "memory:proposals:learn-push-gate-2" } }).id).toBe(killed.id);
+  });
+
+  test("a kill leaves near-twins alone when they are confirmed, said by voice, or the twin was finished not killed", () => {
+    const confirmed = hub.createItem({ title: twinTitle, status: "today", source: { type: "memory", key: "memory:a" }, confirmedAt: new Date().toISOString() });
+    const killed = hub.createItem({ title: killedTitle, status: "proposed", source: { type: "memory", key: "memory:b" } });
+    hub.setStatus(killed.id, "dropped");
+    expect(hub.store.item(confirmed.id)?.status).toBe("today");
+
+    const h1 = new Hub(new Store(":memory:"));
+    const voice = h1.createItem({ title: twinTitle, status: "inbox", source: { type: "voice" } });
+    const k1 = h1.createItem({ title: killedTitle, status: "proposed", source: { type: "memory", key: "memory:b" } });
+    h1.setStatus(k1.id, "dropped");
+    expect(h1.store.item(voice.id)?.status).toBe("inbox");
+
+    const h2 = new Hub(new Store(":memory:"));
+    const open = h2.createItem({ title: twinTitle, status: "proposed", source: { type: "memory", key: "memory:c" } });
+    const finished = h2.createItem({ title: killedTitle, status: "proposed", source: { type: "memory", key: "memory:d" } });
+    h2.setStatus(finished.id, "done");
+    expect(h2.dedupeExisting()).toBe(0);
+    expect(h2.store.item(open.id)?.status).toBe("proposed");
+  });
+
+  test("an agent's PATCH drop is not a kill: no cascade, no loose match later", async () => {
+    const twin = hub.createItem({ title: twinTitle, status: "proposed", source: { type: "memory", key: "memory:a" } });
+    const other = hub.createItem({ title: killedTitle, status: "proposed", source: { type: "memory", key: "memory:b" } });
+    await hub.patchItem(other.id, { status: "dropped", who: "agent" });
+    expect(hub.store.item(other.id)?.confirmedAt).toBeTruthy();
+    expect(hub.store.item(other.id)?.killedAt).toBeFalsy();
+    expect(hub.store.item(twin.id)?.status).toBe("proposed");
+    expect(hub.dedupeExisting()).toBe(0);
+  });
+
+  test("reopening a killed item clears the kill; an agent's later drop doesn't bring it back", async () => {
+    const other = hub.createItem({ title: killedTitle, status: "proposed", source: { type: "memory", key: "memory:b" } });
+    hub.setStatus(other.id, "dropped");
+    expect(hub.store.item(other.id)?.killedAt).toBeTruthy();
+    hub.setStatus(other.id, "today");
+    expect(hub.store.item(other.id)?.killedAt).toBeNull();
+    await hub.patchItem(other.id, { status: "dropped", who: "agent" });
+    const twin = hub.createItem({ title: twinTitle, status: "proposed", source: { type: "memory", key: "memory:a" } });
+    expect(twin.id).not.toBe(other.id);
+  });
+
+  test("a kill with two near-twins keeps both twins' links, and the returned item has them", () => {
+    const a = hub.createItem({ title: twinTitle, status: "proposed", links: ["https://a.example"], source: { type: "memory", key: "memory:a" } });
+    const b = hub.createItem({ title: "Why did the push gate let unreviewed work through? Find out, from the Learn pass on nightly-reflect", status: "proposed", links: ["https://b.example"], source: { type: "transcript", key: "transcript:b" } });
+    const k = hub.createItem({ title: killedTitle, status: "proposed", links: ["https://k.example"], source: { type: "memory", key: "memory:k" } });
+    expect(new Set([a.id, b.id, k.id]).size).toBe(3);
+    const ret = hub.setStatus(k.id, "dropped");
+    expect(hub.store.item(a.id)?.status).toBe("dropped");
+    expect(hub.store.item(b.id)?.status).toBe("dropped");
+    for (const l of ["https://a.example", "https://b.example", "https://k.example"]) {
+      expect(hub.store.item(k.id)?.links).toContain(l);
+      expect(ret.links).toContain(l);
+    }
+  });
+
+  test("a kill skips a near-twin with a live agent job or one kept on the stale-proposals card", () => {
+    const working = hub.createItem({ title: twinTitle, status: "doing", source: { type: "memory", key: "memory:a" } });
+    hub.store.putJob({ id: "job_w", kind: "action", name: "work", title: "Work · w", surface: "cmux", status: "running", itemId: working.id, tail: [], createdAt: new Date().toISOString() });
+    const k = hub.createItem({ title: killedTitle, status: "proposed", source: { type: "memory", key: "memory:k" } });
+    hub.setStatus(k.id, "dropped");
+    expect(hub.store.item(working.id)?.status).toBe("doing");
+
+    const h2 = new Hub(new Store(":memory:"));
+    const kept = h2.createItem({ title: twinTitle, status: "proposed", source: { type: "memory", key: "memory:a" } });
+    h2.updateItem(kept.id, { staleKeptAt: new Date().toISOString() });
+    const k2 = h2.createItem({ title: killedTitle, status: "proposed", source: { type: "memory", key: "memory:k" } });
+    h2.setStatus(k2.id, "dropped");
+    expect(h2.store.item(kept.id)?.status).toBe("proposed");
+  });
+
+  test("an agent re-dropping the owner's kill keeps the kill", async () => {
+    const k = hub.createItem({ title: killedTitle, status: "proposed", source: { type: "memory", key: "memory:k" } });
+    hub.setStatus(k.id, "dropped");
+    await hub.patchItem(k.id, { status: "dropped", who: "agent" });
+    expect(hub.store.item(k.id)?.killedAt).toBeTruthy();
+    expect(hub.createItem({ title: twinTitle, status: "proposed", source: { type: "memory", key: "memory:a" } }).id).toBe(k.id);
+  });
+
+  test("the next import's dedupeExisting spares a live job's near-twin and a fresh keep, not an expired one", () => {
+    const working = hub.createItem({ title: twinTitle, status: "doing", source: { type: "memory", key: "memory:a" } });
+    hub.store.putJob({ id: "job_w", kind: "action", name: "work", title: "Work · w", surface: "cmux", status: "running", itemId: working.id, tail: [], createdAt: new Date().toISOString() });
+    const k = hub.createItem({ title: killedTitle, status: "proposed", source: { type: "memory", key: "memory:k" } });
+    hub.setStatus(k.id, "dropped");
+    expect(hub.dedupeExisting()).toBe(0);
+    expect(hub.store.item(working.id)?.status).toBe("doing");
+
+    const h2 = new Hub(new Store(":memory:"));
+    const kept = h2.createItem({ title: twinTitle, status: "proposed", source: { type: "memory", key: "memory:a" } });
+    h2.updateItem(kept.id, { staleKeptAt: new Date().toISOString() });
+    const k2 = h2.createItem({ title: killedTitle, status: "proposed", source: { type: "memory", key: "memory:k" } });
+    h2.setStatus(k2.id, "dropped");
+    expect(h2.dedupeExisting()).toBe(0);
+    // Kept 15 days ago: the keep is over (STALE_PROPOSED_DAYS), the next import merges it.
+    h2.updateItem(kept.id, { staleKeptAt: new Date(Date.now() - 15 * 86400_000).toISOString() });
+    expect(h2.dedupeExisting()).toBe(1);
+    expect(h2.store.item(kept.id)?.status).toBe("dropped");
+  });
+
+  test("Not mine is no kill: the owner's own near-twin stays open", async () => {
+    const twin = hub.createItem({ title: twinTitle, status: "proposed", source: { type: "memory", key: "memory:a" } });
+    const theirs = hub.createItem({ title: killedTitle, status: "inbox", source: { type: "transcript", key: "transcript:doc:x" } });
+    new Prompter(hub).tick(new Date(2026, 8, 23, 15));
+    const q = hub.store.questions("open").find((x) => x.key === `inbox:${theirs.id}`);
+    expect(q).toBeDefined();
+    await hub.answer(q?.id ?? "", "notmine");
+    expect(hub.store.item(theirs.id)?.status).toBe("dropped");
+    expect(hub.store.item(theirs.id)?.killedAt).toBeFalsy();
+    expect(hub.store.item(twin.id)?.status).toBe("proposed");
+  });
+
+  test("a stale-card retire is a kill without the cascade: a kept near-twin later in the list stays kept", async () => {
+    const old = (title: string, days: number, key: string) => {
+      const it = hub.createItem({ title, status: "proposed", source: { type: "memory", key } });
+      hub.store.putItem({ ...it, createdAt: new Date(Date.now() - days * 86400_000).toISOString() });
+      return it;
+    };
+    const k = old(killedTitle, 31, "memory:k");
+    const twin = old(twinTitle, 30, "memory:a");
+    sweepStaleProposals(hub, hub.store.items(), hub.store.questions("open"), new Date());
+    const card = hub.store.openQuestionByKey(STALE_PROPOSED_KEY);
+    expect(card?.picks?.map((p) => p.id)).toEqual([k.id, twin.id]);
+    await hub.answer(card?.id ?? "", "retire", undefined, { picks: [k.id] });
+    expect(hub.store.item(k.id)?.status).toBe("dropped");
+    expect(hub.store.item(k.id)?.killedAt).toBeTruthy();
+    expect(hub.store.item(twin.id)?.status).toBe("proposed");
+    expect(hub.store.item(twin.id)?.staleKeptAt).toBeTruthy();
+  });
+
+  test("Not real is a kill; only the Not mine button's reason isn't, and it ends an earlier kill", async () => {
+    const twin = hub.createItem({ title: twinTitle, status: "proposed", source: { type: "memory", key: "memory:a" } });
+    const fake = hub.createItem({ title: killedTitle, status: "inbox", source: { type: "transcript", key: "transcript:doc:x" } });
+    new Prompter(hub).tick(new Date(2026, 8, 23, 15));
+    const q = hub.store.questions("open").find((x) => x.key === `inbox:${fake.id}`);
+    await hub.answer(q?.id ?? "", "notreal");
+    expect(hub.store.item(fake.id)?.killedAt).toBeTruthy();
+    expect(hub.store.item(twin.id)?.status).toBe("dropped");
+
+    // Words in the note don't decide it: "Not real" with typed words naming someone is still a kill.
+    const h3 = new Hub(new Store(":memory:"));
+    const k3 = h3.createItem({ title: killedTitle, status: "proposed", source: { type: "memory", key: "memory:k" } });
+    h3.setStatus(k3.id, "dropped", "not real: not mine, Sofia's", "you", true, { dropReason: "notReal" });
+    expect(h3.store.item(k3.id)?.killedAt).toBeTruthy();
+    // The owner's Not mine re-drop ends it; an agent's "not mine" PATCH never touches it.
+    await h3.patchItem(k3.id, { status: "dropped", note: "not mine", who: "agent" });
+    expect(h3.store.item(k3.id)?.killedAt).toBeTruthy();
+    h3.setStatus(k3.id, "dropped", "not mine", "you", true, { dropReason: "notMine" });
+    expect(h3.store.item(k3.id)?.killedAt).toBeNull();
+
+    // Typed "not mine" with no Not mine button is a plain drop: a kill, and it cascades.
+    const h5 = new Hub(new Store(":memory:"));
+    const t5 = h5.createItem({ title: twinTitle, status: "proposed", source: { type: "memory", key: "memory:a" } });
+    const k5 = h5.createItem({ title: killedTitle, status: "proposed", source: { type: "memory", key: "memory:k" } });
+    h5.setStatus(k5.id, "dropped", "that's not mine");
+    expect(h5.store.item(k5.id)?.killedAt).toBeTruthy();
+    expect(h5.store.item(t5.id)?.status).toBe("dropped");
+  });
+
+  test("a keep older than STALE_PROPOSED_DAYS doesn't shield a near-twin from a kill", () => {
+    const kept = hub.createItem({ title: twinTitle, status: "proposed", source: { type: "memory", key: "memory:a" } });
+    hub.updateItem(kept.id, { staleKeptAt: new Date(Date.now() - 15 * 86400_000).toISOString() });
+    const k = hub.createItem({ title: killedTitle, status: "proposed", source: { type: "memory", key: "memory:k" } });
+    hub.setStatus(k.id, "dropped");
+    expect(hub.store.item(kept.id)?.status).toBe("dropped");
   });
 
   test("dedupeExisting drops the unconfirmed copy and closes its questions", () => {

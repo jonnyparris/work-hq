@@ -212,7 +212,7 @@ if (reviews.length) {
 }
 
 // ── dedupe ─────────────────────────────────────────────────────────────────
-const merged = journal.filter((j) => j.who === "hq" && /^(Merged duplicate|Not re-adding)/.test(j.text));
+const merged = journal.filter((j) => j.who === "hq" && /^(Merged duplicate|Not re-adding|Dropped near-twin)/.test(j.text));
 if (merged.length) {
   p("## Duplicates merged");
   for (const j of merged) p(`- ${md(cut(j.text, 160))}`);
