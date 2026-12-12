@@ -569,8 +569,12 @@ up; agent follow-ups (`agent:*`, `after:<job>`, and a job's report questions on 
 stopped-run fold cards `after:fold:*` excepted) are different questions from different runs, so they get their own
 "Agent follow-ups" list. Each trail entry shows when it was answered (asked, if still open).
 "Check failures" counts failed check runs per local day, check and error class (`syncState.failures`, written by
-`src/server/checks.ts`: "timed out"; "auth" when the output names a token, login, auth/authenticat*/authoriz*/AUTH_*, credentials, "invalid api key", a bare 401 or 403, or a gateway auth error;
-else "exit N", or "no exit code" when it didn't start or was killed; "threw" when ingesting its report failed). Days
+`src/server/checks.ts`, in this order: "timed out"; "auth" on a gateway auth error, a status-shaped 401 or 403 (not
+a port or source line), a token named as a credential (not a parse error's "unexpected token", MAX_TOKENS or a page
+token), "unauthorized" or "invalid api key"; "network" on a DNS or connection failure (getaddrinfo
+ENOTFOUND, no such host, ECONNREFUSED, unable to connect, fetch failed…); "auth" again on the weaker login,
+auth/authenticat*/authoriz*/AUTH_*, credentials or "invalid key" words. This is a summary: the regexes in
+`failureClass` are authoritative; else "exit N", or "no exit code" when it didn't start or was killed; "threw" when ingesting its report failed). Days
 older than 30 drop off the next time that check fails; each class keeps its latest message, token-like strings
 masked (`redact`). Rows are whole local days the window touches. A success clears `error` but keeps the counts.
 "Failing now" is current sync state, whatever the window: checks whose last run, in the past week, errored, oldest

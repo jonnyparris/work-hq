@@ -49,17 +49,55 @@ const syncName = (c: CheckConfig) => `check:${c.name}`;
 /** Days of failure counts kept per check. */
 export const FAILURE_DAYS = 30;
 
-/** Coarse error class for counting: killed by the timeout, an auth/token problem, else the exit code. */
+/**
+ * DNS or connection failures: a login won't fix these. Live texts 12-02 to 12-11: "getaddrinfo ENOTFOUND", Python's
+ * "nodename nor servname", glab's "Unable to connect". A bare ENOTFOUND (npm: no such package) isn't one.
+ */
+const NETWORK =
+  /getaddrinfo\s+(?:ENOTFOUND|EAI_AGAIN)|no such host|nodename nor servname|name or service not known|temporary failure in name resolution|could not resolve host|\bE(?:CONNREFUSED|CONNRESET|TIMEDOUT|HOSTUNREACH|NETUNREACH)\b|connection refused|unable to connect|socket hang up|fetch failed/i;
+
+/**
+ * A token named as a credential: "access/api/bearer… token(s)" (also inside personal_access_token), "no/missing/bad
+ * token", "token(s) expired/revoked", "token missing" (not after unexpected/expected/page/pagination), or an all-caps env var
+ * like GITLAB_TOKEN (not MAX_TOKENS, NEXT_PAGE_TOKEN, max_tokens or page_token). Not a bare "token": a parse error's
+ * "SyntaxError: unexpected token" showed as auth 11-30 to 12-03. "token invalid/rejected" stays out too: lexers say it.
+ */
+const CRED_TOKEN = new RegExp(
+  [
+    /(?<![a-z])(?:access|api|auth|bearer|refresh|session)[ _-]tokens?(?![a-z])/,
+    /(?<![a-z])(?:no|missing|bad) token(?![a-z])/,
+    /(?<![a-z_.-])(?<!(?:unexpected|expected|page|pagination)[\s_.-]+)tokens?(?:\s*[:=]\s*|\s+(?:(?:has|have|is|are|was|were)\s+)?(?:been\s+)?)(?:expired|revoked)(?![a-z])/,
+    /(?<![a-z_.-])(?<!(?:unexpected|expected|page|pagination)[\s_.-]+)token(?:\s*[:=]\s*|\s+(?:(?:is|was)\s+)?)missing(?![a-z])/,
+  ]
+    .map((r) => r.source)
+    .join("|"),
+  "i",
+);
+const ENV_TOKEN = /(?<![A-Za-z0-9_])(?![A-Z0-9_]*PAGE_TOKEN)[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_TOKEN(?![A-Za-z0-9_])/;
+
+/**
+ * A status-shaped 401 or 403: not PAY-403, v1.401, 4030ms, /items/403, a port (gw:403, [::1]:401, "port 401") or a
+ * source position (Makefile:401, foo.ts(401,5), "line 403"; "(403) Forbidden" is a status); after a colon only as a status/code/error/http key
+ * ("HTTP 403.", {"status":401} and {"statusCode":401} are).
+ */
+const HTTP_AUTH = /(?<![\w.\/-])(?<!\w\()(?<!(?<!(?:status|code|error|http)"?):)(?<!\b(?:port|line) )40[13](?![\w-]|\.\d)/i;
+
+/** Auth words strong enough to beat network words around them ("fetch failed: invalid api key"); not "credentials"
+ *  (a host or a credential-helper hint). */
+const STRONG_AUTH = /(?<![a-z])(?:unauthori[sz]ed|invalid api key)(?![a-z])/i;
+
+/** Coarse error class for counting: killed by the timeout, a network failure, an auth problem, else the exit code. */
 export function failureClass(code: number | null, timedOut: boolean, text: string): string {
   if (timedOut) return "timed out";
-  // Letter-bounded, so GITLAB_TOKEN and AUTH_TOKEN match but "author(ed|ity)" and "2 items expired" don't;
-  // 401/403 only as a bare number: not PAY-403, v1.401 or 4030ms ("HTTP 403." is one).
-  if (
-    gatewayAuthError(text) ||
-    /(?<![a-z])(tokens?|log ?in|auth(?:enticat\w*|ori[sz]\w*|_\w*)?|unauthori[sz]ed|credentials?|invalid (?:api )?key)(?![a-z])/i.test(text) ||
-    /(?<![\w.-])40[13](?![\w-]|\.\d)/.test(text)
-  )
+  // The gateway's own auth error, a 401/403 and a named credential first: the gateway's relogin reruns "auth"
+  // checks (rerunAuthFailed), and "GITHUB_TOKEN not set; fetch failed" is fixed by the token, not by waiting out an
+  // outage. Then network, before the weak auth words: an outage's text can carry one (a host like auth.example.com,
+  // a "run: … login" hint).
+  if (gatewayAuthError(text) || HTTP_AUTH.test(text) || CRED_TOKEN.test(text) || ENV_TOKEN.test(text) || STRONG_AUTH.test(text))
     return "auth";
+  if (NETWORK.test(text)) return "network";
+  // Letter-bounded, so AUTH_TOKEN matches but "author(ed|ity)" and "2 items expired" don't.
+  if (/(?<![a-z])(log ?in|auth(?:enticat\w*|ori[sz]\w*|_\w*)?|credentials?|invalid key)(?![a-z])/i.test(text)) return "auth";
   return code === null ? "no exit code" : `exit ${code}`;
 }
 

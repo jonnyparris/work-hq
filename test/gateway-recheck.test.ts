@@ -64,10 +64,12 @@ test("rerunAuthFailed runs only due checks whose last failure was auth", async (
     check("jira-mentions", "fatal: no JIRA Access token; run: cloudflared access login"),
     check("broken", "boom"),
     check("evening", AUTH, { after: "23:59" }),
+    // An outage, not a login: its "login" hint used to class it auth.
+    check("offline", "getaddrinfo ENOTFOUND gw.example.com; run: cloudflared access login"),
   ];
   config.checks = cfgs;
   const { hub, checks } = wire();
-  for (const c of cfgs.slice(0, 3)) await checks.run(c);
+  for (const c of cfgs.filter((c) => c.name !== "evening")) await checks.run(c);
   // "evening" failed earlier today on auth but isn't due before its `after` time.
   hub.putSync({ name: "check:evening", lastRunAt: new Date().toISOString(), error: "exit 1, no JSON report: x", errorClass: "auth" });
   expect(hub.store.syncState("check:approvals").errorClass).toBe("auth");
@@ -82,6 +84,8 @@ test("rerunAuthFailed runs only due checks whose last failure was auth", async (
   const b = hub.store.syncState("check:broken");
   expect([b.lastOkAt, b.errorClass]).toEqual([undefined, "exit 1"]);
   expect(hub.store.syncState("check:evening").lastOkAt).toBeUndefined();
+  const o = hub.store.syncState("check:offline");
+  expect([o.lastOkAt, o.errorClass]).toEqual([undefined, "network"]);
 }, SLOW);
 
 test("state from before errorClass: the class recorded for that same message, even when the tail lost the auth text", async () => {

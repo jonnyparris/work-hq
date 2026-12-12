@@ -252,6 +252,114 @@ describe("Checks.run", () => {
     expect(failureClass(1, false, "HTTP 403.")).toBe("auth");
     expect(failureClass(1, false, "status 401: nope")).toBe("auth");
     expect(failureClass(1, false, "Basic auth required")).toBe("auth");
+    // A parse error's "token" isn't a credential: escalation-triage's JSON.parse on a non-JSON reply showed as auth (11-30 to 12-03).
+    for (const t of [
+      "Script error: SyntaxError: unexpected token: 'x' at <input>:1:1 at parse (native)",
+      "SyntaxError: Unexpected token '<', \"<html>\" is not valid JSON",
+      "SyntaxError: Invalid or unexpected token",
+      "SyntaxError: invalid token",
+      "parse error: 3 tokens left",
+      // Token counts and pagination aren't credentials either.
+      "max_tokens must be <= 4096",
+      "input_tokens exceeds context window",
+      "page_token expired",
+      "no tokens found in input",
+      "tokens required: 3",
+      "MAX_TOKENS exceeded: 5000 > 4096",
+      "OPENAI_MAX_TOKENS must be positive",
+      "NEXT_PAGE_TOKEN is stale",
+      "Expected token not found",
+      "Unexpected token: required",
+      "unexpected token: expired",
+      "next page token expired",
+      "pagination token expired",
+      "tokens rejected: 3 of 10 lines",
+      "Makefile:401: *** Error 1",
+      "src/foo.ts(401,5): error TS2322",
+      "line 403: unexpected",
+      "GET /items/403 failed",
+      "lexer: token is invalid at offset 4",
+      "tokenizer: token rejected by grammar",
+      "Expected token: missing ;",
+      "page-token expired",
+      "unexpected\ttoken expired",
+      "Expected token: expired",
+      "page.token expired",
+      // Bare "token invalid/rejected" is a lexer's wording as often as a credential's: left out on purpose.
+      "token was rejected",
+      "token is invalid",
+      "token: invalid",
+    ])
+      expect([t, failureClass(1, false, t)]).toEqual([t, "exit 1"]);
+    // Real auth texts that name a token still count (12-02 to 12-11 live failures, plus forms without "login").
+    for (const t of [
+      "fatal: no JIRA Access token; run: cloudflared access login https://jira.example.com",
+      "catalog-check: acme-portal token missing or expired. Run: pi mcp login acme-portal",
+      "outbox.mjs: No Access token. Run: cloudflared access login https://beta.example.com",
+      "token expired",
+      "the access token has expired",
+      "Bearer token rejected",
+      "OPENCODE_CF_TOKEN not set",
+      "no token",
+      "invalid access token",
+      "token has been revoked",
+      "token: expired",
+      "GITLAB_TOKEN missing",
+      "access_token expired",
+      "personal_access_token expired",
+      "access tokens expired",
+      "tokens have expired",
+      // A credential error beats the connection words around it.
+      "fetch failed: GITLAB_TOKEN missing",
+      "token=expired",
+      "report 401 failed",
+      '{"status":401,"error":"x"}',
+      "status:403",
+      "code: 401",
+      '{"statusCode":401,"message":"x"}',
+      '{"error_code":403}',
+      "fetch failed: invalid api key",
+      "API request failed (403 Forbidden)",
+      "(403) Forbidden",
+      "token: missing",
+    ])
+      expect([t, failureClass(1, false, t)]).toEqual([t, "auth"]);
+    // DNS and connection failures are their own class: a login won't fix them.
+    for (const t of [
+      "dial tcp: lookup x: no such host",
+      "catalog-check: getaddrinfo ENOTFOUND portal.example.com",
+      "getaddrinfo EAI_AGAIN gitlab.example.com",
+      "changelog feed failed: <urlopen error [Errno 8] nodename nor servname provided, or not known>",
+      "curl: (6) Could not resolve host: jira.example.com",
+      "connect ECONNREFUSED 127.0.0.1:7717",
+      "curl: (7) Failed to connect to localhost port 7717: Connection refused",
+      "fatal: Unable to connect. Is the computer able to access the url?",
+      "read ECONNRESET",
+      "connect ETIMEDOUT 10.0.0.1:443",
+      "socket hang up",
+      "TypeError: fetch failed",
+      "ssh: Could not resolve hostname x: Temporary failure in name resolution",
+      "socket.gaierror: [Errno -2] Name or service not known",
+      // Network first: an auth word in the URL or hint doesn't make an outage a login problem.
+      "getaddrinfo ENOTFOUND auth.example.com; run: cloudflared access login",
+      // A port isn't a status code.
+      "connect ECONNREFUSED 127.0.0.1:403",
+      "getaddrinfo ENOTFOUND gw.example.com:403",
+      "connect ECONNREFUSED localhost:401",
+      "dial tcp gateway:403: connect: connection refused",
+      "connect ECONNREFUSED gw:403",
+      "connect ECONNREFUSED [::1]:403",
+      "getaddrinfo ENOTFOUND credentials.example.com",
+      "Could not resolve host: x. Try git credential-manager login",
+      "curl: (7) Failed to connect to x port 401: Connection refused",
+    ])
+      expect([t, failureClass(1, false, t)]).toEqual([t, "network"]);
+    expect(failureClass(null, true, "getaddrinfo ENOTFOUND x")).toBe("timed out");
+    // A definite 401/403 beats the connection words around it.
+    expect(failureClass(1, false, "Unable to connect to GitLab: 401 Unauthorized")).toBe("auth");
+    expect(failureClass(1, false, "Connection refused (HTTP 403)")).toBe("auth");
+    // An npm-style bare ENOTFOUND (no such package) isn't a network error.
+    expect(failureClass(1, false, "npm ERR! code E404 ENOTFOUND left-pad")).toBe("exit 1");
   });
 
   test("redact masks token-like strings in stored failure messages", async () => {
