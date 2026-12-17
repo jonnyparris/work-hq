@@ -6,7 +6,7 @@
 // The reflection turns that into fixes (code or config). This only gathers the evidence.
 
 import { Database } from "bun:sqlite";
-import type { Item, Job, JournalEntry, Question, SyncState } from "../shared/types.ts";
+import type { Item, Job, JournalEntry, Question, QuestionOption, SyncState } from "../shared/types.ts";
 import { config } from "../server/config.ts";
 import { AFFIRMATIVE } from "../shared/dead-button.ts";
 import { type LoadSample, summarise } from "../server/load.ts";
@@ -100,10 +100,65 @@ const isAgentAsk = (q: Question) => (q.badge === AGENT_ASKS || /^(agent|after):/
 // A fold card the item's own done/dropped closed (hub setStatus / an agent report expire its cards "item done") was never
 // answered, so it isn't a second ask: 2 of 11 repeats on 11-05 were a dispatch tap plus one of these.
 const closedByItem = (q: Question) => isFoldCard(q) && q.status === "expired" && /^item (done|dropped)$/.test(q.answer ?? "");
+// Follow-ups the owner set up or that closed with their partner aren't second asks: 7 of 11 repeats on 11-18 were these.
+// A schedule answer: the tapped option schedules, snoozes or says when, or is "Mine, later" (its slot's due card follows).
+const byItem = new Map<string, Question[]>();
+for (const q of allQuestions) if (q.itemId) byItem.set(q.itemId, [...(byItem.get(q.itemId) ?? []), q]);
+const SCHEDULE_EFFECTS = new Set(["when", "schedule", "snooze"]);
+// The option an answer came from: the label alone, or "label — words" (a note on the tap). Labels can hold " — "
+// themselves ("Do it — send an agent"), so option matching uses the whole label: an exact match, else the longest
+// "label — " prefix ("Review — send an agent" over "Review").
+const chosen = (q: Question) => {
+  const a = q.answer ?? "";
+  return q.options.find((o) => a === o.label) ?? q.options.filter((o) => a.startsWith(`${o.label} — `)).sort((x, y) => y.label.length - x.label.length)[0];
+};
+const isScheduleAnswer = (q: Question) => {
+  if (q.status !== "answered" || !q.answer) return false;
+  const o = chosen(q);
+  // id "later" alone isn't enough: "Not now" on a send-again card and the Access-login card's later are noops.
+  // Nor is status→proposed alone: an agent's "Keep it open" maps to it too (hub effectFromLabel).
+  const mineLater = (o: QuestionOption) => o.id === "later" && o.effect.type === "status" && o.effect.status === "proposed";
+  return o ? SCHEDULE_EFFECTS.has(o.effect.type) || mineLater(o) : /^(Mine, later|Scheduled for…|Extend a week)( — |$)/.test(q.answer);
+};
+// A `when` card (its slot came due, or a when-retry after words with no time in them) whose item's last answer before it
+// was a schedule answer: the owner asked to be asked then.
+const scheduleFollowUp = (q: Question) => {
+  if (q.kind !== "when") return false;
+  const prev = (byItem.get(q.itemId!) ?? [])
+    .filter((x) => x.id !== q.id && x.status === "answered" && x.answeredAt && x.answeredAt <= q.createdAt)
+    .sort((a, b) => b.answeredAt!.localeCompare(a.answeredAt!))[0];
+  return Boolean(prev && isScheduleAnswer(prev));
+};
+// A card expired "agent sent" / "item done" / "item dropped" just after another card on the item was answered: that
+// answer closed it. "item done/dropped" closes in the same call as the status change (Hub.setStatus → closeQuestionsFor):
+// within a minute of any answer. "agent sent" needs a dispatch-shaped answer (a dispatch option, "Agent: …", a typed note
+// the reader may act on), up to 10 minutes before: a dispatch closes state cards once its worktree is built
+// (Agents.dispatch sent()), and a card whose note is being read holds the close until the read ends
+// (Hub.closeStateCards). Without such a partner answer, the card still counts.
+const SYNC_CLOSE_MS = 60_000;
+const DISPATCH_CLOSE_MS = 10 * 60_000;
+const dispatchAnswer = (x: Question) => {
+  const o = chosen(x);
+  const a = x.answer ?? "";
+  // No matching option: "Agent: …" (the drawer's agent buttons), a typed note the reader may act on, or a dispatch label
+  // on a card stored without options. A note's words ("Not now — don't send an agent") are not evidence.
+  return o ? o.effect.type === "dispatch" : /^(Note|Agent): /.test(a) || /^(Do it — )?send an agent\b/i.test(a) || /\bagent\b/i.test(a.split(" — ")[0]!);
+};
+const closedByPartner = (q: Question) => {
+  if (q.status !== "expired" || !q.answeredAt) return false;
+  const sent = q.answer === "agent sent";
+  if (!sent && !/^item (done|dropped)$/.test(q.answer ?? "")) return false;
+  const closedAt = Date.parse(q.answeredAt);
+  return (byItem.get(q.itemId!) ?? []).some((x) => {
+    if (x.id === q.id || x.status !== "answered" || !x.answeredAt || (sent && !dispatchAnswer(x))) return false;
+    const lag = closedAt - Date.parse(x.answeredAt);
+    return lag >= 0 && lag <= (sent ? DISPATCH_CLOSE_MS : SYNC_CLOSE_MS);
+  });
+};
 const perItem = new Map<string, Question[]>();
 const perItemAgent = new Map<string, Question[]>();
 for (const q of created) {
-  if (!q.itemId || closedByItem(q)) continue;
+  if (!q.itemId || closedByItem(q) || scheduleFollowUp(q) || closedByPartner(q)) continue;
   const m = isAgentAsk(q) ? perItemAgent : perItem;
   m.set(q.itemId, [...(m.get(q.itemId) ?? []), q]);
 }

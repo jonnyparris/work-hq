@@ -294,6 +294,134 @@ test("usage digest: a stopped-run fold card closed because its item was done or 
   expect(repeats).toContain("Still asked twice** (2×)");
 });
 
+test("usage digest: schedule follow-ups and cards their partner's answer closed aren't repeats", async () => {
+  const path = `${tmpdir()}/whq-usage-followups-${Date.now()}.db`;
+  const hub = new Hub(new Store(path));
+  const t0 = Date.now() - 50 * 60_000;
+  const iso = (min: number, ms = 0) => new Date(t0 + min * 60_000 + ms).toISOString();
+  let n = 0;
+  const put = (itemId: string, q: Partial<Parameters<typeof hub.store.putQuestion>[0]>) =>
+    hub.store.putQuestion({ id: `q${++n}`, itemId, priority: 1, prompt: "?", options: [], status: "answered", key: `k${n}`, createdAt: iso(0), kind: "confirm", ...q } as any);
+  const later = { id: "later", label: "Mine, later", effect: { type: "status", status: "proposed" } } as any;
+  const when = { id: "when", label: "Scheduled for…", effect: { type: "when" } } as any;
+
+  // 11-12: "Mine, later", then the slot's due card came and went "rescheduled".
+  const a = hub.createItem({ title: "Mine later then due", status: "inbox" });
+  put(a.id, { kind: "confirm", key: `inbox:${a.id}`, options: [later], answer: "Mine, later", createdAt: iso(1), answeredAt: iso(2) });
+  put(a.id, { kind: "when", key: `due:${a.id}:x`, status: "expired", answer: "rescheduled", createdAt: iso(10), answeredAt: iso(20) });
+  // 11-18: "Scheduled for…" couldn't parse the words, so a when-retry card asked again.
+  const b = hub.createItem({ title: "Scheduled then retry", status: "inbox" });
+  put(b.id, { kind: "confirm", key: `inbox:${b.id}`, options: [when], answer: "Scheduled for… — next meeting with Celso", createdAt: iso(3), answeredAt: iso(4) });
+  put(b.id, { kind: "when", key: `when-retry:${b.id}:1`, answer: "Today, no fixed time", createdAt: iso(4, 4000), answeredAt: iso(5) });
+  // 11-12: an end-date card that the dispatch tap closed "agent sent" in the same tick.
+  const c = hub.createItem({ title: "Kill card closed by dispatch", status: "inbox" });
+  put(c.id, { kind: "state", key: `kill:${c.id}:x`, status: "expired", answer: "agent sent", createdAt: iso(1), answeredAt: iso(30, 161) });
+  const doIt = { id: "go", label: "Do it — send an agent", effect: { type: "dispatch", action: "work" } } as any;
+  put(c.id, { kind: "dispatch", key: `proposal:${c.id}`, options: [doIt], answer: "Do it — send an agent — land it today", createdAt: iso(29), answeredAt: iso(30) });
+  // "Agent: deal with it now" (no matching option) and a typed note can send an agent too; item dropped closes in the tick.
+  const an = hub.createItem({ title: "Agent now closed its wait card", status: "inbox" });
+  put(an.id, { kind: "state", key: `wait:${an.id}`, options: [{ id: "keep", label: "Keep waiting", effect: { type: "status", status: "waiting" } } as any], answer: "Agent: deal with it now", createdAt: iso(1), answeredAt: iso(20) });
+  put(an.id, { kind: "state", key: `kill:${an.id}:x`, status: "expired", answer: "agent sent", createdAt: iso(1), answeredAt: iso(20, 900) });
+  const nt = hub.createItem({ title: "Note sent an agent", status: "inbox" });
+  put(nt.id, { kind: "state", key: `state:${nt.id}`, answer: "Note: so do it", createdAt: iso(1), answeredAt: iso(20) });
+  put(nt.id, { kind: "state", key: `kill:${nt.id}:x`, status: "expired", answer: "agent sent", createdAt: iso(1), answeredAt: iso(21) });
+  const dr = hub.createItem({ title: "Dropped in the same tick", status: "inbox" });
+  put(dr.id, { kind: "state", key: `state:${dr.id}`, answer: "Drop it", createdAt: iso(1), answeredAt: iso(20) });
+  put(dr.id, { kind: "state", key: `kill:${dr.id}:x`, status: "expired", answer: "item dropped", createdAt: iso(1), answeredAt: iso(20, 30) });
+  const d61 = hub.createItem({ title: "Done 61 seconds later", status: "inbox" });
+  put(d61.id, { kind: "state", key: `state:${d61.id}`, answer: "Keep waiting", createdAt: iso(1), answeredAt: iso(20) });
+  put(d61.id, { kind: "state", key: `kill:${d61.id}:x`, status: "expired", answer: "item done", createdAt: iso(1), answeredAt: iso(21, 1000) });
+  // 11-18: a dispatch, then an agent's "Done" closed the item's end-date card "item done".
+  const d = hub.createItem({ title: "Kill card closed by agent done", status: "inbox" });
+  put(d.id, { kind: "dispatch", key: `proposal:${d.id}`, answer: "Do it — send an agent", createdAt: iso(1), answeredAt: iso(2) });
+  put(d.id, { kind: "state", key: `kill:${d.id}:x`, status: "expired", answer: "item done", createdAt: iso(10), answeredAt: iso(31, 22) });
+  put(d.id, { kind: "state", key: `after:job_x`, answer: "Done", createdAt: iso(31), answeredAt: iso(31) });
+
+  // Still repeats: a when card after a non-schedule answer, and an "agent sent" closure with no answer beside it.
+  const e = hub.createItem({ title: "Keep waiting then due", status: "inbox" });
+  put(e.id, { kind: "state", key: `wait:${e.id}`, answer: "Keep waiting", createdAt: iso(1), answeredAt: iso(2) });
+  put(e.id, { kind: "when", key: `due:${e.id}:x`, answer: "Already done", createdAt: iso(10), answeredAt: iso(11) });
+  const f = hub.createItem({ title: "Agent sent from elsewhere", status: "inbox" });
+  put(f.id, { kind: "dispatch", key: `proposal:${f.id}`, answer: "Do it — send an agent", createdAt: iso(1), answeredAt: iso(2) });
+  put(f.id, { kind: "state", key: `kill:${f.id}:x`, status: "expired", answer: "agent sent", createdAt: iso(10), answeredAt: iso(40) });
+  // A noop "later" (send-again card's "Not now") isn't a schedule answer; an answer after the close didn't cause it.
+  const h = hub.createItem({ title: "Not now then due", status: "inbox" });
+  put(h.id, { kind: "state", key: `restart:${h.id}`, options: [{ id: "later", label: "Not now", effect: { type: "noop" } } as any], answer: "Not now", createdAt: iso(1), answeredAt: iso(2) });
+  put(h.id, { kind: "when", key: `due:${h.id}:x`, answer: "Already done", createdAt: iso(10), answeredAt: iso(11) });
+  const k = hub.createItem({ title: "Answered just after the close", status: "inbox" });
+  put(k.id, { kind: "state", key: `kill:${k.id}:x`, status: "expired", answer: "agent sent", createdAt: iso(1), answeredAt: iso(30) });
+  put(k.id, { kind: "dispatch", key: `proposal:${k.id}`, answer: "Do it — send an agent", createdAt: iso(29), answeredAt: iso(30, 2000) });
+  // A dispatch whose worktree took 20s still closed its kill card; a snooze or "Extend a week" schedules too.
+  const m = hub.createItem({ title: "Slow dispatch close", status: "inbox" });
+  put(m.id, { kind: "dispatch", key: `proposal:${m.id}`, answer: "Do it — send an agent", createdAt: iso(29), answeredAt: iso(30) });
+  put(m.id, { kind: "state", key: `kill:${m.id}:x`, status: "expired", answer: "agent sent", createdAt: iso(1), answeredAt: iso(30, 20_000) });
+  const w = hub.createItem({ title: "Extended then due", status: "inbox" });
+  put(w.id, { kind: "state", key: `kill:${w.id}:x`, options: [{ id: "week", label: "Extend a week", effect: { type: "schedule", at: iso(9), label: "a week from now" } } as any], answer: "Extend a week", createdAt: iso(1), answeredAt: iso(2) });
+  put(w.id, { kind: "when", key: `due:${w.id}:x`, answer: "Already done", createdAt: iso(10), answeredAt: iso(11) });
+  // An agent's "Keep it open" (status→proposed, not id later) isn't "Mine, later".
+  const ko = hub.createItem({ title: "Keep it open then due", status: "inbox" });
+  put(ko.id, { kind: "open", key: `ko:${ko.id}`, options: [{ id: "o0", label: "Keep it open", effect: { type: "status", status: "proposed" } } as any], answer: "Keep it open", createdAt: iso(1), answeredAt: iso(2) });
+  put(ko.id, { kind: "when", key: `due:${ko.id}:x`, answer: "Already done", createdAt: iso(10), answeredAt: iso(11) });
+  // A close held 4 min by a note read still follows its tap; one 11 min later doesn't.
+  const held = hub.createItem({ title: "Close held by a note read", status: "inbox" });
+  put(held.id, { kind: "dispatch", key: `proposal:${held.id}`, answer: "Do it — send an agent", createdAt: iso(5), answeredAt: iso(6) });
+  put(held.id, { kind: "state", key: `kill:${held.id}:x`, status: "expired", answer: "agent sent", createdAt: iso(1), answeredAt: iso(10) });
+  const late = hub.createItem({ title: "Closed long after the tap", status: "inbox" });
+  put(late.id, { kind: "dispatch", key: `proposal:${late.id}`, answer: "Do it — send an agent", createdAt: iso(5), answeredAt: iso(6) });
+  put(late.id, { kind: "state", key: `kill:${late.id}:x`, status: "expired", answer: "agent sent", createdAt: iso(1), answeredAt: iso(17) });
+  // An unrelated answer doesn't own a later close: a noop "Not now" then "agent sent" 4 min on; any answer then
+  // "item done" 5 min on (item done closes in the same tick). A dispatch exactly 10 min before still does.
+  const nn = hub.createItem({ title: "Not now then agent sent", status: "inbox" });
+  put(nn.id, { kind: "state", key: `restart:${nn.id}`, options: [{ id: "later", label: "Not now", effect: { type: "noop" } } as any], answer: "Not now", createdAt: iso(5), answeredAt: iso(6) });
+  put(nn.id, { kind: "state", key: `kill:${nn.id}:x`, status: "expired", answer: "agent sent", createdAt: iso(1), answeredAt: iso(10) });
+  const id5 = hub.createItem({ title: "Done five minutes later", status: "inbox" });
+  put(id5.id, { kind: "state", key: `wait:${id5.id}`, answer: "Keep waiting", createdAt: iso(5), answeredAt: iso(6) });
+  put(id5.id, { kind: "state", key: `kill:${id5.id}:x`, status: "expired", answer: "item done", createdAt: iso(1), answeredAt: iso(11) });
+  const edge = hub.createItem({ title: "Closed at the ten minute edge", status: "inbox" });
+  put(edge.id, { kind: "dispatch", key: `proposal:${edge.id}`, options: [{ id: "go", label: "Go", effect: { type: "dispatch", action: "work" } } as any], answer: "Go", createdAt: iso(5), answeredAt: iso(6) });
+  put(edge.id, { kind: "state", key: `kill:${edge.id}:x`, status: "expired", answer: "agent sent", createdAt: iso(1), answeredAt: iso(16) });
+  // Overlapping labels: "Review — ship it" (dispatch) wins over "Review" (noop), whatever the order, with or without a
+  // note. A non-dispatch option whose note mentions an agent, or an option-less note saying not to send one, doesn't.
+  const rv = { id: "r", label: "Review", effect: { type: "noop" } } as any;
+  const rs = { id: "s", label: "Review — ship it", effect: { type: "dispatch", action: "work" } } as any;
+  for (const [name, opts, answer] of [["Overlap A", [rv, rs], "Review — ship it"], ["Overlap B", [rs, rv], "Review — ship it — today"]] as const) {
+    const it = hub.createItem({ title: name, status: "inbox" });
+    put(it.id, { kind: "open", key: `ov:${it.id}`, options: [...opts], answer, createdAt: iso(1), answeredAt: iso(20) });
+    put(it.id, { kind: "state", key: `kill:${it.id}:x`, status: "expired", answer: "agent sent", createdAt: iso(1), answeredAt: iso(21) });
+  }
+  const kw = hub.createItem({ title: "Keep waiting mentions agent", status: "inbox" });
+  put(kw.id, { kind: "state", key: `wait:${kw.id}`, options: [{ id: "keep", label: "Keep waiting", effect: { type: "status", status: "waiting" } } as any], answer: "Keep waiting — ask the agent", createdAt: iso(1), answeredAt: iso(20) });
+  put(kw.id, { kind: "state", key: `kill:${kw.id}:x`, status: "expired", answer: "agent sent", createdAt: iso(1), answeredAt: iso(21) });
+  const dn = hub.createItem({ title: "Not now dont send", status: "inbox" });
+  put(dn.id, { kind: "state", key: `st:${dn.id}`, answer: "Not now — don't send an agent", createdAt: iso(1), answeredAt: iso(20) });
+  put(dn.id, { kind: "state", key: `kill:${dn.id}:x`, status: "expired", answer: "agent sent", createdAt: iso(1), answeredAt: iso(21) });
+  // "Mine, later" with a note still schedules.
+  const mn = hub.createItem({ title: "Mine later with a note", status: "inbox" });
+  put(mn.id, { kind: "confirm", key: `inbox:${mn.id}`, options: [later], answer: "Mine, later — Monday", createdAt: iso(1), answeredAt: iso(2) });
+  put(mn.id, { kind: "when", key: `due:${mn.id}:x`, answer: "Already done", createdAt: iso(10), answeredAt: iso(11) });
+  // A real repeat: the same state card answered twice.
+  const g = hub.createItem({ title: "Asked twice for real", status: "inbox" });
+  put(g.id, { kind: "state", key: `state:${g.id}`, answer: "Do it today — do it", createdAt: iso(1), answeredAt: iso(2) });
+  put(g.id, { kind: "state", key: `state:${g.id}`, answer: "Do it today", createdAt: iso(40), answeredAt: iso(41) });
+  hub.store.db.close();
+  const out = await digest(path);
+  rmSync(path, { force: true });
+  const repeats = out.split("## Asked more than once")[1]!.split("\n## ")[0]!.split("### Agent follow-ups")[0]!;
+  for (const t of ["Mine later then due", "Scheduled then retry", "Kill card closed by dispatch", "Kill card closed by agent done", "Slow dispatch close", "Extended then due", "Close held by a note read", "Closed at the ten minute edge", "Agent now closed its wait card", "Note sent an agent", "Dropped in the same tick", "Overlap A", "Overlap B", "Mine later with a note"]) expect(repeats).not.toContain(t);
+  expect(repeats).toContain("Keep waiting mentions agent** (2×)");
+  expect(repeats).toContain("Not now dont send** (2×)");
+  expect(repeats).toContain("Done 61 seconds later** (2×)");
+  expect(repeats).toContain("Not now then agent sent** (2×)");
+  expect(repeats).toContain("Done five minutes later** (2×)");
+  expect(repeats).toContain("Keep it open then due** (2×)");
+  expect(repeats).toContain("Closed long after the tap** (2×)");
+  expect(repeats).toContain("Not now then due** (2×)");
+  expect(repeats).toContain("Answered just after the close** (2×)");
+  expect(repeats).toContain("Keep waiting then due** (2×)");
+  expect(repeats).toContain("Agent sent from elsewhere** (2×)");
+  expect(repeats).toContain("Asked twice for real** (2×)");
+});
+
 test("usage digest: a long repeat trail keeps the newest 12 and counts the rest", async () => {
   const path = `${tmpdir()}/whq-usage-cap-${Date.now()}.db`;
   const hub = new Hub(new Store(path));
