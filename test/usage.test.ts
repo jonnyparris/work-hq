@@ -357,6 +357,30 @@ test("whq say --from sends the script's name; plain say sends none; --from with 
   }
 }, 30_000);
 
+test("usage digest: button results journalled as 'you' before the fix aren't typed words", async () => {
+  const path = `${tmpdir()}/whq-usage-buttons-${Date.now()}.db`;
+  const hub = new Hub(new Store(path));
+  const t0 = Date.now() - 20 * 60_000;
+  const put = (ms: number, text: string) => hub.store.putJournal({ id: `j${ms}`, at: new Date(t0 + ms).toISOString(), who: "you", text, synced: false });
+  put(0, "Sent again (work): Fix the flaky test");
+  put(60_000, "Kept 3 stale proposals on Proposed: a; b; c");
+  put(120_000, "Kept 2 on Proposed for now: d; e");
+  put(180_000, "Stopped agent: Fix the flaky test");
+  hub.store.db.close();
+  let out = await digest(path);
+  rmSync(path, { force: true });
+  const [, typed = ""] = out.split("## Typed into the command bar");
+  expect(typed.trim().split("\n")[0]).toBe("None.");
+  // Words the owner typed that only start like one stay.
+  const path2 = `${tmpdir()}/whq-usage-buttons2-${Date.now()}.db`;
+  const h2 = new Hub(new Store(path2));
+  h2.store.putJournal({ id: "jk", at: new Date(t0).toISOString(), who: "you", text: "Kept 2 of the emails for later", synced: false });
+  h2.store.db.close();
+  out = await digest(path2);
+  rmSync(path2, { force: true });
+  expect(out.split("## Typed into the command bar")[1]).toContain("Kept 2 of the emails for later");
+});
+
 test("usage digest: a question kept as context reads as unanswered, a statement doesn't", async () => {
   const path = `${tmpdir()}/whq-usage-question-${Date.now()}.db`;
   const hub = new Hub(new Store(path));

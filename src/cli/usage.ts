@@ -353,7 +353,8 @@ for (const q of dead.sort((a, b) => a.answeredAt!.localeCompare(b.answeredAt!)))
 p();
 
 // ── what the owner typed that wasn't an answer ─────────────────────────────
-const structured = /^(Note on |Re "|Done:|Dropped:|Waiting:|Scheduled[: ]|Will do |Already booked |Proposed:|Committed today:|Started:|Captured:|Dispatched |Corrected:|Added:|Batch |Tried to schedule)/;
+// Sent again / Kept / Stopped agent: button results. Journalled as "you" until 2026-12-17, "hq" since; the regex covers the old lines.
+const structured = /^(Note on |Re "|Done:|Dropped:|Waiting:|Scheduled[: ]|Will do |Already booked |Proposed:|Committed today:|Started:|Captured:|Dispatched |Corrected:|Added:|Batch |Tried to schedule|Sent again \(|Kept \d+ (?:on Proposed for now|stale proposals? on Proposed):|Stopped agent: )/;
 const said = journal.filter((j) => j.who === "you" && !structured.test(j.text) && !/ → /.test(j.text));
 p("## Typed into the command bar");
 if (!said.length) p("None.");

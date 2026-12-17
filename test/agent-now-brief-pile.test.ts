@@ -170,7 +170,7 @@ describe("Sort the pile: bulk ops", () => {
       expect(hub.store.item(i.id)!.status).toBe("proposed");
       expect(hub.store.item(i.id)!.staleKeptAt).toBeTruthy();
     }
-    expect(hub.store.journal().filter((j) => j.text.startsWith("Kept 2 on Proposed"))).toHaveLength(1);
+    expect(hub.store.journal().filter((j) => j.text.startsWith("Kept 2 on Proposed"))).toEqual([expect.objectContaining({ who: "hq" })]);
   });
 
   test("agent sends at most PILE_AGENT_MAX; closed and busy items are skipped", async () => {

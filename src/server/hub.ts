@@ -724,7 +724,7 @@ export class Hub {
         skipped++;
       }
     }
-    if (op === "keep" && titles.length) this.journal(`Kept ${titles.length} on Proposed for now: ${titles.join("; ")}`);
+    if (op === "keep" && titles.length) this.journal(`Kept ${titles.length} on Proposed for now: ${titles.join("; ")}`, { who: "hq" });
     if (failed.length) this.toast(`Couldn't send: ${failed.join("; ")}`, "warn");
     return { count: handled.length, skipped, handled };
   }
@@ -1004,7 +1004,7 @@ export class Hub {
             kept.push(it.title);
           }
         }
-        if (kept.length) this.journal(`Kept ${kept.length} stale proposal${kept.length === 1 ? "" : "s"} on Proposed: ${kept.join("; ")}`, { who: "you" });
+        if (kept.length) this.journal(`Kept ${kept.length} stale proposal${kept.length === 1 ? "" : "s"} on Proposed: ${kept.join("; ")}`, { who: "hq" });
         if (skipped.length) this.toast(`Left open, an agent is on ${skipped.length === 1 ? "it" : "them"}: ${skipped.join("; ")}`, "info");
         else if (!retired.length && !kept.length) this.toast("Those items already moved on.", "info");
         break;
@@ -1046,10 +1046,10 @@ export class Hub {
           // One failed send doesn't stop the rest: the card is already answered, so say which to redo.
           try {
             if (effect.act === "check") {
-              this.journal(`Dispatched verify: ${it.title}`, { itemId: id });
+              this.journal(`Dispatched verify: ${it.title}`, { itemId: id, who: "hq" });
               await this.dispatcher.dispatch(id, "verify", add(stoppedJobNote(job)), decision);
             } else {
-              this.journal(`Sent again (${job.name}): ${it.title}`, { itemId: id });
+              this.journal(`Sent again (${job.name}): ${it.title}`, { itemId: id, who: "hq" });
               // The same job again: its action, its instructions, and the answer that first sent it.
               await this.dispatcher.dispatch(id, job.name as ActionKind, add(job.note), job.decision ?? decision);
             }
@@ -1080,7 +1080,7 @@ export class Hub {
         }
         else if (job && ["queued", "running", "blocked"].includes(job.status)) {
           this.dispatcher!.cancel!(job.id);
-          this.journal(`Stopped agent: ${job.title}`, { itemId: job.itemId, who: "you" });
+          this.journal(`Stopped agent: ${job.title}`, { itemId: job.itemId, who: "hq" });
           journaled = true;
         } else this.toast("That agent had already stopped.", "info");
         if (q && !itemId) answerLine();

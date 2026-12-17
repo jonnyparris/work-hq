@@ -162,6 +162,7 @@ describe("answers", () => {
     // A day later: b was kept, nothing else is stale.
     expect(sweep(new Date(now.getTime() + 86_400_000))).toBe(false);
     expect(hub.store.journal(10).some((j) => j.text.includes("retired: stale proposal"))).toBe(true);
+    expect(hub.store.journal(10).find((j) => j.text.startsWith("Kept 1 stale proposal"))?.who).toBe("hq");
   });
 
   test("Retire ticked with nothing ticked keeps the card open and changes nothing", async () => {

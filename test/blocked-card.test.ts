@@ -171,6 +171,8 @@ test("Stop it cancels that job; Open its tab focuses that job and keeps the card
   expect(cards()).toHaveLength(1);
   await hub.answer(cards()[0]!.id, "stop");
   expect(stopped).toEqual([a.job.id]);
+  // The button's result, not typed words: the digest's "Typed" section skips hq lines.
+  expect(hub.store.journal().find((j) => j.text === `Stopped agent: ${a.job.title}`)?.who).toBe("hq");
 });
 
 test("the cmux beacon stamps blockedAt when the agent blocks and clears it when it works again", () => {

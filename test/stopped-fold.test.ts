@@ -88,6 +88,8 @@ test("Check all sends a verify agent per item; Send ticked again re-sends only t
   await hub.answer(q.id, "rerun-ticked", undefined, { picks: ["it_1"] });
   expect(sent).toEqual([{ itemId: "it_1", action: "ticket", note: "note 1", decision: "Q1 → Do it" }]);
   expect(hub.store.question(q.id)!.status).not.toBe("open");
+  // The button's result, not typed words: the digest's "Typed" section skips hq lines.
+  expect(hub.store.journal().find((j) => j.text.startsWith("Sent again"))?.who).toBe("hq");
 
   // Same again on a fresh fold card, Check all this time, with a note for the agents.
   const h2 = setup(3);
@@ -95,6 +97,7 @@ test("Check all sends a verify agent per item; Send ticked again re-sends only t
   const got: typeof sent = [];
   h2.hub.dispatcher = { dispatch: async (itemId, action, note) => (got.push({ itemId, action, note }), undefined), scheduleFromWords: async () => {} };
   await h2.hub.answer(stopped(h2.hub)[0]!.id, "check", "the gateway was down");
+  expect(h2.hub.store.journal().filter((j) => j.text.startsWith("Dispatched verify")).map((j) => j.who)).toEqual(["hq", "hq", "hq"]);
   expect(got.map((s) => [s.itemId, s.action])).toEqual([["it_0", "verify"], ["it_1", "verify"], ["it_2", "verify"]]);
   expect(got[1]!.note).toContain("job_1");
   expect(got[1]!.note).toContain("They added: the gateway was down");

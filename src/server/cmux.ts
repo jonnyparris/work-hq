@@ -30,9 +30,9 @@ export function readBeacon(path: string): Beacon | undefined {
 
 export const shq = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
 
-function cli(args: string[]) {
-  if (!config.cmux.bin) return { code: -1, stdout: "", stderr: "cmux not installed" };
-  const r = spawnSync(config.cmux.bin, args, { encoding: "utf8", timeout: 20_000, env: { ...process.env, CMUX_QUIET: "1" } });
+function cli(args: string[], bin = config.cmux.bin) {
+  if (!bin) return { code: -1, stdout: "", stderr: "cmux not installed" };
+  const r = spawnSync(bin, args, { encoding: "utf8", timeout: 20_000, env: { ...process.env, CMUX_QUIET: "1" } });
   return { code: r.status ?? -1, stdout: r.stdout ?? "", stderr: r.stderr ?? String(r.error ?? "") };
 }
 
@@ -287,8 +287,13 @@ export function focusWorkspace(id: string) {
   return r.code === 0;
 }
 
-export function closeWorkspace(id: string) {
-  return cli(["workspace", "close", id]).code === 0;
+/**
+ * `--force`: since cmux 0.65 a workspace with a running process (every idle pi session) answers
+ * "confirmation_required" without it. 12-09..12-14 the pruner closed nothing that way and 48 finished
+ * sessions piled up (90 workspaces, 87 pi processes, cmux at ~180% CPU). Callers decide it's safe first.
+ */
+export function closeWorkspace(id: string, bin = config.cmux.bin) {
+  return cli(["workspace", "close", id, "--force"], bin).code === 0;
 }
 
 /** Type a line into the workspace's terminal and press Enter (e.g. nudge an idle pi session). */
