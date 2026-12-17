@@ -1631,7 +1631,9 @@ export class Agents implements Dispatcher {
     const item = this.hub.store.item(itemId);
     if (!item) return;
     const job = this.newJob("triage", "when", `When: ${item.title}`.slice(0, 80), "headless", itemId);
-    const r = await this.runHeadless(job.id, schedulePrompt(item, words, { now: new Date(), events: this.hub.todayEvents() }), {
+    // 11-18: "next meeting with Celso" failed with only today's events; the meeting was 5 days out.
+    const now = new Date();
+    const r = await this.runHeadless(job.id, schedulePrompt(item, words, { now, events: this.hub.comingEvents(now) }), {
       tools: false, thinking: config.pi.triageThinking, perms: false, timeoutMin: 3,
     });
     const out = extractJson<{ at?: string | null; label?: string; calendar?: "create" | "exists" | "none"; durationMin?: number; reply?: string }>(r.text);

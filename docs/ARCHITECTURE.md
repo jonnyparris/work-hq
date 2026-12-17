@@ -428,7 +428,8 @@ the date more than six days out. The When options, drawer buttons and It's time 
 
 Most item questions carry a **Scheduled for…** option (`{ type: "when" }`). Picking it opens a "When?" box and
 borrows the command bar's recogniser. Say "booked it Thu 2pm", "put it in Friday morning" or "remind me Monday" and
-it submits when you stop talking. `Agents.scheduleFromWords` asks a no-tools pi for `{ at, calendar }`:
+it submits when you stop talking. "Next meeting with Celso" works too: the prompt lists meetings still to start through
+the calendar sweep's horizon (`Hub.comingEvents`, declined ones dropped) in your timezone, with attendees. `Agents.scheduleFromWords` asks a no-tools pi for `{ at, calendar }`:
 
 - `exists`: you already booked it. The item goes to `scheduled` and the app reminds you at that time.
 - `none` ("remind me"): same, reminder only.

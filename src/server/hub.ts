@@ -167,6 +167,17 @@ export class Hub {
     });
   }
 
+  /** Meetings still to start, today through the defer horizon (as far as the calendar sweep reads), declined and
+   *  unreadable rows dropped. "Scheduled for… next meeting with X" matches against these. */
+  comingEvents(now = new Date()): CalendarEvent[] {
+    const last = deferHorizon(now);
+    return this.store.events().filter((e) => {
+      const start = Date.parse(e.start);
+      if (e.response === "declined" || !(start > now.getTime()) || Number.isNaN(Date.parse(e.end))) return false;
+      return localDay(new Date(start)) <= last;
+    });
+  }
+
   todayEvents(now = new Date()): CalendarEvent[] {
     const day = now.toDateString();
     return this.store.events().filter((e) => new Date(e.start).toDateString() === day);
